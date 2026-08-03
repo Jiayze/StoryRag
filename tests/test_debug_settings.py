@@ -3,8 +3,10 @@ from __future__ import annotations
 from langchain_core.documents import Document
 
 import app_services
+from retrieval.context_expansion import context_expansion_enabled
 from retrieval.formatting import format_debug_table
 from retrieval.models import RankedChunk
+from retrieval.query_enrichment import DeepSeekQueryEnricher
 
 
 def test_format_debug_table_omits_preview() -> None:
@@ -57,3 +59,89 @@ def test_save_runtime_settings_persists_debug_panel_flag(tmp_path, monkeypatch) 
 
     assert "STORYRAG_SHOW_DEBUG_PANEL=0" in env_path.read_text(encoding="utf-8")
     assert app_services.load_runtime_settings()["STORYRAG_SHOW_DEBUG_PANEL"] == "0"
+
+
+def test_save_runtime_settings_persists_retrieval_quality_switches(tmp_path, monkeypatch) -> None:
+    env_path = tmp_path / ".env"
+
+    monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
+    app_services.save_runtime_settings(
+        {
+            "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": "false",
+            "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK": "false",
+        }
+    )
+
+    persisted = env_path.read_text(encoding="utf-8")
+    assert "RAG_QUERY_PREPROCESS_USE_DEEPSEEK=false" in persisted
+    assert "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK=false" in persisted
+    assert DeepSeekQueryEnricher().enabled is False
+    assert context_expansion_enabled() is False
+
+
+def test_load_chat_model_options_uses_configured_model_without_api_key(monkeypatch) -> None:
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_MODEL", "custom-chat-model")
+
+    payload = app_services.load_chat_model_options(fetch_from_api=True)
+
+    assert payload["source"] == "configured"
+    assert payload["options"] == [{"label": "custom-chat-model", "value": "custom-chat-model"}]
+
+
+def test_load_chat_model_options_adds_api_models(monkeypatch) -> None:
+    def fake_list_compatible_models(**_kwargs):
+        return ["gpt-4o-mini", "gpt-4.1"]
+
+    monkeypatch.setattr(app_services, "list_compatible_models", fake_list_compatible_models)
+
+    payload = app_services.load_chat_model_options(
+        {
+            "DEEPSEEK_API_KEY": "test-key",
+            "DEEPSEEK_API_BASE": "https://example.test/v1",
+            "DEEPSEEK_MODEL": "fallback-model",
+        },
+        fetch_from_api=True,
+    )
+
+    assert payload["source"] == "api"
+    assert [item["value"] for item in payload["options"]] == ["fallback-model", "gpt-4.1", "gpt-4o-mini"]
+
+
+def test_load_chat_model_options_does_not_force_legacy_default_when_api_models_exist(monkeypatch) -> None:
+    def fake_list_compatible_models(**_kwargs):
+        return ["gpt-4o-mini", "gpt-4.1"]
+
+    monkeypatch.setattr(app_services, "list_compatible_models", fake_list_compatible_models)
+
+    payload = app_services.load_chat_model_options(
+        {
+            "DEEPSEEK_API_KEY": "test-key",
+            "DEEPSEEK_API_BASE": "https://example.test/v1",
+            "DEEPSEEK_MODEL": "dsv4pro",
+        },
+        fetch_from_api=True,
+    )
+
+    assert payload["source"] == "api"
+    assert [item["value"] for item in payload["options"]] == ["gpt-4.1", "gpt-4o-mini"]
+
+
+def test_load_chat_model_options_falls_back_when_api_model_list_fails(monkeypatch) -> None:
+    def fake_list_compatible_models(**_kwargs):
+        raise RuntimeError("models endpoint unavailable")
+
+    monkeypatch.setattr(app_services, "list_compatible_models", fake_list_compatible_models)
+
+    payload = app_services.load_chat_model_options(
+        {
+            "DEEPSEEK_API_KEY": "test-key",
+            "DEEPSEEK_API_BASE": "https://example.test/v1",
+            "DEEPSEEK_MODEL": "fallback-model",
+        },
+        fetch_from_api=True,
+    )
+
+    assert payload["source"] == "configured"
+    assert payload["options"] == [{"label": "fallback-model", "value": "fallback-model"}]
+    assert "models endpoint unavailable" in payload["error"]

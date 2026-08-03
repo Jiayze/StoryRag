@@ -50,6 +50,29 @@ def create_deepseek_client() -> OpenAI:
     )
 
 
+def list_compatible_models(
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    timeout: float | None = None,
+) -> list[str]:
+    active_key = (api_key or os.getenv("DEEPSEEK_API_KEY") or "").strip()
+    if not active_key:
+        raise RuntimeError("Missing DEEPSEEK_API_KEY, cannot list models.")
+    client = OpenAI(
+        api_key=active_key,
+        base_url=(base_url or os.getenv("DEEPSEEK_API_BASE", "https://api.deepseek.com")).strip(),
+        timeout=timeout if timeout is not None else deepseek_request_timeout(),
+    )
+    response = client.models.list()
+    model_ids = []
+    for model in getattr(response, "data", []) or []:
+        model_id = str(getattr(model, "id", "") or "").strip()
+        if model_id:
+            model_ids.append(model_id)
+    return sorted(set(model_ids), key=str.lower)
+
+
 def ensure_embedding_key() -> None:
     if not os.getenv("SILICONFLOW_API_KEY"):
         raise RuntimeError("Missing SILICONFLOW_API_KEY, cannot build the embedding index.")

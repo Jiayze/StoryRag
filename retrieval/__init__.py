@@ -12,7 +12,7 @@ from .aliases import load_alias_entries_for_corpora, relevant_alias_entries, ren
 from .context_expansion import ExpansionDecision, decide_chunk_expansions
 from .formatting import format_context, format_debug_table
 from .metadata import coerce_string_list, metadata_list, restore_runtime_metadata
-from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
+from .models import QueryPlan, QuerySubQuestion, RankedChunk, RankingWeights, RetrievalResult
 from .query import (
     analyze_query,
     build_retrieval_query,
@@ -51,6 +51,7 @@ __all__ = [
     "metadata_list",
     "restore_runtime_metadata",
     "QueryPlan",
+    "QuerySubQuestion",
     "RankedChunk",
     "RankingWeights",
     "RetrievalResult",

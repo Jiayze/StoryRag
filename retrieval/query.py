@@ -29,7 +29,7 @@ from .config import (
     PROCESSED_DIR,
 )
 from .aliases import alias_pairs_for_query, relevant_alias_entries
-from .models import QueryPlan
+from .models import QueryPlan, QuerySubQuestion
 from .query_enrichment import build_query_enricher
 from .utils import normalize_for_lexical
 
@@ -102,6 +102,7 @@ def analyze_query(
     *,
     model: str | None = None,
     corpus_names: list[str] | None = None,
+    use_llm_enrichment: bool | None = None,
 ) -> QueryPlan:
     query = query.strip()
     relevant_aliases = relevant_alias_entries(query, corpus_names or [])
@@ -111,6 +112,8 @@ def analyze_query(
     core_question = query
     retrieval_focus = query
     premise_claims: list[str] = []
+    should_decompose = False
+    sub_questions: list[QuerySubQuestion] = []
     target_roles = _extract_target_roles(query)
     target_volume, target_volume_index = _extract_target_volume(query)
 
@@ -150,7 +153,7 @@ def analyze_query(
         "target_volume": target_volume,
         "user_alias_hints": relevant_aliases,
     }
-    query_enricher = build_query_enricher(model=model)
+    query_enricher = build_query_enricher(enabled=use_llm_enrichment, model=model)
     enriched = query_enricher.enrich_query(query=query, heuristic_payload=heuristic_payload) if query_enricher else None
 
     if enriched and enriched.used_llm:
@@ -187,6 +190,17 @@ def analyze_query(
             )
         relation_intents = tuple(sorted(set(relation_intents) | set(enriched.relation_intents)))
         query_modes = tuple(_merge_terms(list(query_modes), enriched.query_modes, limit=8))
+        if enriched.should_decompose and len(enriched.sub_questions) > 1:
+            should_decompose = True
+            sub_questions = [
+                QuerySubQuestion(
+                    label=str(item.get("label", "")).strip() or str(item.get("question", ""))[:16],
+                    question=str(item.get("question", "")).strip(),
+                    expected_target=str(item.get("expected_target", "")).strip(),
+                )
+                for item in enriched.sub_questions
+                if str(item.get("question", "")).strip()
+            ]
 
     if "chapter_locator" in set(query_modes):
         if locator_scene_hint:
@@ -240,6 +254,8 @@ def analyze_query(
         target_volume=target_volume,
         target_volume_index=target_volume_index,
         used_llm_enrichment=bool(enriched and enriched.used_llm),
+        should_decompose=should_decompose,
+        sub_questions=sub_questions,
     )
 
 

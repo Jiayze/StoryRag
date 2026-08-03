@@ -22,7 +22,7 @@ from .config import (
     DEFAULT_SUMMARY_WEIGHT,
     DEFAULT_TOP_K,
 )
-from .context_expansion import decide_chunk_expansions
+from .context_expansion import context_expansion_enabled, decide_chunk_expansions
 from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .metadata import metadata_list, restore_runtime_metadata
 from .query import (
@@ -60,11 +60,19 @@ def retrieve_context(
     min_hybrid_score: float = DEFAULT_MIN_HYBRID_SCORE,
     max_distance: float | None = DEFAULT_MAX_DISTANCE,
     exact_keyword_first: bool = DEFAULT_EXACT_KEYWORD_FIRST,
-    expand_neighbors: bool = True,
+    expand_neighbors: bool | None = None,
+    query_plan: QueryPlan | None = None,
+    use_llm_enrichment: bool | None = None,
     model: str | None = None,
 ) -> RetrievalResult:
     scope_corpora = _scope_corpus_names(search_scope) or (corpus_names or [])
-    query_plan = analyze_query(query, max_keywords=max_keywords, model=model, corpus_names=scope_corpora)
+    query_plan = query_plan or analyze_query(
+        query,
+        max_keywords=max_keywords,
+        model=model,
+        corpus_names=scope_corpora,
+        use_llm_enrichment=use_llm_enrichment,
+    )
     collection_count = _collection_count(db)
     if collection_count <= 0:
         return RetrievalResult(
@@ -143,6 +151,8 @@ def retrieve_context(
     if exact_keyword_first:
         ranked = _prioritize_keyword_hits(ranked, query_plan)
     ranked = _select_diverse(ranked, top_k=top_k)
+    if expand_neighbors is None:
+        expand_neighbors = context_expansion_enabled()
     if expand_neighbors:
         ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
 

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QDialog,
     QDialogButtonBox,
@@ -9,6 +10,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
     QRadioButton,
     QTableWidget,
     QTableWidgetItem,
@@ -19,6 +22,145 @@ from PySide6.QtWidgets import (
 )
 
 from .widgets import DropdownSelect
+
+
+class LogViewerDialog(QDialog):
+    clearRequested = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("详细日志")
+        self.resize(960, 620)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        title = QLabel("运行详细日志")
+        title.setProperty("sectionTitle", True)
+        root.addWidget(title)
+
+        tip = QLabel("这里会实时显示建库、检索、模型调用和界面后台任务日志。")
+        tip.setProperty("muted", True)
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.log_output = QPlainTextEdit()
+        self.log_output.setReadOnly(True)
+        self.log_output.setLineWrapMode(QPlainTextEdit.NoWrap)
+        root.addWidget(self.log_output, 1)
+
+        buttons = QHBoxLayout()
+        self.clear_button = QPushButton("清空")
+        self.clear_button.setProperty("quiet", True)
+        self.clear_button.clicked.connect(self.clearRequested.emit)
+        buttons.addWidget(self.clear_button)
+
+        self.copy_button = QPushButton("复制全部")
+        self.copy_button.setProperty("secondary", True)
+        self.copy_button.clicked.connect(self.copy_all)
+        buttons.addWidget(self.copy_button)
+
+        buttons.addStretch(1)
+        close_button = QPushButton("关闭")
+        close_button.setProperty("primary", True)
+        close_button.clicked.connect(self.close)
+        buttons.addWidget(close_button)
+        root.addLayout(buttons)
+
+    def set_lines(self, lines: list[str]) -> None:
+        self.log_output.setPlainText("\n".join(lines))
+        self._scroll_to_bottom()
+
+    def append_line(self, line: str) -> None:
+        self.log_output.appendPlainText(line)
+        self._scroll_to_bottom()
+
+    def clear(self) -> None:
+        self.log_output.clear()
+
+    def copy_all(self) -> None:
+        QApplication.clipboard().setText(self.log_output.toPlainText())
+
+    def _scroll_to_bottom(self) -> None:
+        scrollbar = self.log_output.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+
+class BuildProgressDialog(QDialog):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("建库进度")
+        self.setWindowModality(Qt.WindowModal)
+        self.resize(560, 190)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        self.title_label = QLabel("正在处理知识库")
+        self.title_label.setProperty("sectionTitle", True)
+        root.addWidget(self.title_label)
+
+        self.status_label = QLabel("正在准备...")
+        self.status_label.setProperty("muted", True)
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 0)
+        root.addWidget(self.progress_bar)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.hide_button = QPushButton("后台运行")
+        self.hide_button.setProperty("quiet", True)
+        self.hide_button.clicked.connect(self.hide)
+        buttons.addWidget(self.hide_button)
+
+        self.close_button = QPushButton("关闭")
+        self.close_button.setProperty("primary", True)
+        self.close_button.setEnabled(False)
+        self.close_button.clicked.connect(self.close)
+        buttons.addWidget(self.close_button)
+        root.addLayout(buttons)
+
+    def start(self, title: str, status: str) -> None:
+        self.setWindowTitle(title)
+        self.title_label.setText(title)
+        self.status_label.setText(status)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("0%")
+        self.close_button.setEnabled(False)
+        self.hide_button.setEnabled(True)
+
+    def set_progress(self, percent: int, message: str) -> None:
+        percent = max(0, min(100, int(percent)))
+        self.progress_bar.setValue(percent)
+        self.progress_bar.setFormat(f"{percent}%")
+        self.status_label.setText(message)
+
+    def set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+
+    def append_log(self, line: str) -> None:
+        return
+
+    def finish(self, *, success: bool, message: str) -> None:
+        self.status_label.setText(message)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100 if success else self.progress_bar.value())
+        self.progress_bar.setFormat("100%" if success else "失败")
+        self.close_button.setEnabled(True)
+        if success:
+            self.hide_button.setEnabled(False)
+
+    def reject(self) -> None:
+        if self.close_button.isEnabled():
+            super().reject()
+            return
+        self.hide()
 
 
 class CorpusTargetDialog(QDialog):
@@ -105,7 +247,7 @@ class SettingsDialog(QDialog):
     FIELD_LABELS = {
         "DEEPSEEK_API_KEY": "DeepSeek API Key",
         "DEEPSEEK_API_BASE": "DeepSeek API Base",
-        "DEEPSEEK_MODEL": "默认问答模型",
+        "DEEPSEEK_MODEL": "默认聊天模型",
         "SILICONFLOW_API_KEY": "Embedding API Key",
         "SILICONFLOW_API_BASE": "Embedding API Base",
         "RAG_EMBEDDING_MODEL": "Embedding 模型",
@@ -114,7 +256,7 @@ class SettingsDialog(QDialog):
     FIELD_HINTS = {
         "DEEPSEEK_API_KEY": "用于问题分析、重排、回答生成",
         "DEEPSEEK_API_BASE": "例如：https://api.deepseek.com",
-        "DEEPSEEK_MODEL": "例如：dsv4pro / dsv4flash / deepseek-v4-pro",
+        "DEEPSEEK_MODEL": "例如：deepseek-v4-pro / deepseek-chat / gpt-4o-mini",
         "SILICONFLOW_API_KEY": "用于向量化建库和检索 query embedding",
         "SILICONFLOW_API_BASE": "例如：https://api.siliconflow.cn/v1",
         "RAG_EMBEDDING_MODEL": "例如：BAAI/bge-m3",
@@ -124,8 +266,16 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("运行设置")
         self.setModal(True)
-        self.resize(620, 430)
+        self.resize(660, 540)
         self.inputs: dict[str, QLineEdit] = {}
+        self.query_preprocess_checkbox = QCheckBox("启用查询预处理与自动问题拆分")
+        self.query_preprocess_checkbox.setChecked(
+            str(settings.get("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")).strip().lower() == "true"
+        )
+        self.context_expansion_checkbox = QCheckBox("启用上下文扩展")
+        self.context_expansion_checkbox.setChecked(
+            str(settings.get("RAG_CONTEXT_EXPANSION_USE_DEEPSEEK", "true")).strip().lower() == "true"
+        )
         self.show_debug_checkbox = QCheckBox("显示调试面板")
         self.show_debug_checkbox.setChecked(str(settings.get("STORYRAG_SHOW_DEBUG_PANEL", "0")).strip() == "1")
 
@@ -156,6 +306,26 @@ class SettingsDialog(QDialog):
                 field.setEchoMode(QLineEdit.Password)
             self.inputs[key] = field
             form.addRow(label, field)
+        enhancement_box = QWidget()
+        enhancement_layout = QVBoxLayout(enhancement_box)
+        enhancement_layout.setContentsMargins(0, 0, 0, 0)
+        enhancement_layout.setSpacing(4)
+        enhancement_layout.addWidget(self.query_preprocess_checkbox)
+        query_tip = QLabel(
+            "让模型改写问题，使其更适合搜索；复杂问题会自动拆分为多路检索。开启会显著增加回答延迟，但可提升检索与复杂问题回答质量。"
+        )
+        query_tip.setProperty("muted", True)
+        query_tip.setWordWrap(True)
+        enhancement_layout.addWidget(query_tip)
+        enhancement_layout.addSpacing(6)
+        enhancement_layout.addWidget(self.context_expansion_checkbox)
+        expansion_tip = QLabel(
+            "让模型补充命中证据的前后片段，使回答得到更完整的上下文。开启会显著增加回答延迟，但可提升情节、对话与前后文问题的回答质量。"
+        )
+        expansion_tip.setProperty("muted", True)
+        expansion_tip.setWordWrap(True)
+        enhancement_layout.addWidget(expansion_tip)
+        form.addRow("回答质量增强", enhancement_box)
         form.addRow("高级", self.show_debug_checkbox)
 
         root.addLayout(form, 1)
@@ -167,6 +337,8 @@ class SettingsDialog(QDialog):
 
     def settings(self) -> dict[str, str]:
         values = {key: field.text().strip() for key, field in self.inputs.items()}
+        values["RAG_QUERY_PREPROCESS_USE_DEEPSEEK"] = "true" if self.query_preprocess_checkbox.isChecked() else "false"
+        values["RAG_CONTEXT_EXPANSION_USE_DEEPSEEK"] = "true" if self.context_expansion_checkbox.isChecked() else "false"
         values["STORYRAG_SHOW_DEBUG_PANEL"] = "1" if self.show_debug_checkbox.isChecked() else "0"
         return values
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import html
+import logging
 import traceback
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import QEvent, Qt, QThreadPool
+from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -42,6 +43,7 @@ from app_services import (
     import_knowledge_package,
     inspect_knowledge_package,
     load_alias_entries,
+    load_chat_model_options,
     load_runtime_settings,
     load_workspace_snapshot,
     preview_incremental_update,
@@ -55,17 +57,36 @@ from qa.context import format_selected_contexts
 from retrieval import format_debug_table
 from core import get_logger
 
-from .dialogs import AliasManagerDialog, CorpusTargetDialog, SettingsDialog
+from .dialogs import AliasManagerDialog, BuildProgressDialog, CorpusTargetDialog, LogViewerDialog, SettingsDialog
 from .widgets import DropdownSelect
 from .workers import FunctionWorker
 
 logger = get_logger(__name__)
 
 DEBUG_PANEL_SETTING = "STORYRAG_SHOW_DEBUG_PANEL"
+QUERY_PREPROCESS_SETTING = "RAG_QUERY_PREPROCESS_USE_DEEPSEEK"
+CONTEXT_EXPANSION_SETTING = "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK"
+MAX_LOG_LINES = 3000
+
+
+class _QtLogEmitter(QObject):
+    lineReceived = Signal(str)
+
+
+class _QtLogHandler(logging.Handler):
+    def __init__(self, emitter: _QtLogEmitter) -> None:
+        super().__init__()
+        self.emitter = emitter
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.emitter.lineReceived.emit(self.format(record))
+        except RuntimeError:
+            return
 
 
 class StoryRagWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, *, auto_refresh_models: bool = True) -> None:
         super().__init__()
         self.setWindowTitle("StoryRAG Desktop")
         self.resize(1660, 980)
@@ -90,10 +111,32 @@ class StoryRagWindow(QMainWindow):
         self.debug_tab_visible = False
         self.settings_inputs: dict[str, QLineEdit] = {}
         self.show_debug_checkbox: QCheckBox | None = None
+        self.query_preprocess_checkbox: QCheckBox | None = None
+        self.context_expansion_checkbox: QCheckBox | None = None
         self.save_settings_button: QPushButton | None = None
+        self.refresh_models_button: QPushButton | None = None
+        self.model_options: list[dict[str, str]] = []
+        self.model_refresh_worker: FunctionWorker | None = None
+        self.log_lines: list[str] = []
+        self.log_dialog: LogViewerDialog | None = None
+        self.build_progress_dialog: BuildProgressDialog | None = None
+        self.build_progress_worker: FunctionWorker | None = None
+        self._log_emitter = _QtLogEmitter(self)
+        self._log_emitter.lineReceived.connect(self._record_log_line)
+        self._log_handler = _QtLogHandler(self._log_emitter)
+        self._log_handler.setLevel(logging.DEBUG)
+        self._log_handler.setFormatter(
+            logging.Formatter(
+                fmt="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                datefmt="%H:%M:%S",
+            )
+        )
+        logging.getLogger("storyrag").addHandler(self._log_handler)
 
         self._build_ui()
         self.refresh_workspace()
+        if auto_refresh_models:
+            self.refresh_model_options(show_message=False)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -115,6 +158,11 @@ class StoryRagWindow(QMainWindow):
         status_bar = QStatusBar()
         self.status_label = QLabel("就绪")
         status_bar.addWidget(self.status_label)
+        self.log_button = QPushButton("详细日志")
+        self.log_button.setProperty("compact", True)
+        self.log_button.setProperty("quiet", True)
+        self.log_button.clicked.connect(self.open_log_window)
+        status_bar.addPermanentWidget(self.log_button)
         self.setStatusBar(status_bar)
 
     def _build_left_panel(self) -> QWidget:
@@ -209,6 +257,11 @@ class StoryRagWindow(QMainWindow):
         self.build_model_combo = DropdownSelect()
         self._populate_model_combo(self.build_model_combo)
         build_model_row.addWidget(self.build_model_combo, 1)
+        refresh_build_models_button = QPushButton("刷新")
+        refresh_build_models_button.setProperty("compact", True)
+        refresh_build_models_button.setProperty("quiet", True)
+        refresh_build_models_button.clicked.connect(lambda: self.refresh_model_options(show_message=True))
+        build_model_row.addWidget(refresh_build_models_button)
         ingest_layout.addLayout(build_model_row)
         self.import_button = QPushButton("导入本地 TXT 并建库")
         self.import_button.setProperty("primary", True)
@@ -308,6 +361,11 @@ class StoryRagWindow(QMainWindow):
         self.ask_model_combo = DropdownSelect(popup_direction="up")
         self._populate_model_combo(self.ask_model_combo)
         composer_buttons.addWidget(self.ask_model_combo)
+        refresh_ask_models_button = QPushButton("刷新")
+        refresh_ask_models_button.setProperty("compact", True)
+        refresh_ask_models_button.setProperty("quiet", True)
+        refresh_ask_models_button.clicked.connect(lambda: self.refresh_model_options(show_message=True))
+        composer_buttons.addWidget(refresh_ask_models_button)
         composer_buttons.addStretch(1)
         clear_chat_button = QPushButton("清空对话")
         clear_chat_button.setProperty("quiet", True)
@@ -338,6 +396,18 @@ class StoryRagWindow(QMainWindow):
                 self.import_files()
                 return True
         return super().eventFilter(watched, event)
+
+    def closeEvent(self, event) -> None:
+        if self.active_workers:
+            QMessageBox.warning(
+                self,
+                "后台任务仍在运行",
+                "正在建库、重建或生成回答，请等待当前任务完成后再关闭窗口。",
+            )
+            event.ignore()
+            return
+        logging.getLogger("storyrag").removeHandler(self._log_handler)
+        super().closeEvent(event)
 
     def _build_evidence_tab(self) -> QWidget:
         wrapper = QWidget()
@@ -438,11 +508,43 @@ class StoryRagWindow(QMainWindow):
 
         self.show_debug_checkbox = QCheckBox("显示调试面板")
         self.show_debug_checkbox.setChecked(str(settings.get(DEBUG_PANEL_SETTING, "0")).strip() == "1")
+        self.query_preprocess_checkbox = QCheckBox("启用查询预处理与自动问题拆分")
+        self.query_preprocess_checkbox.setChecked(
+            str(settings.get(QUERY_PREPROCESS_SETTING, "true")).strip().lower() == "true"
+        )
+        self.context_expansion_checkbox = QCheckBox("启用上下文扩展")
+        self.context_expansion_checkbox.setChecked(
+            str(settings.get(CONTEXT_EXPANSION_SETTING, "true")).strip().lower() == "true"
+        )
+        enhancement_box = QWidget()
+        enhancement_layout = QVBoxLayout(enhancement_box)
+        enhancement_layout.setContentsMargins(0, 0, 0, 0)
+        enhancement_layout.setSpacing(4)
+        enhancement_layout.addWidget(self.query_preprocess_checkbox)
+        query_tip = QLabel(
+            "让模型改写问题，使其更适合搜索；复杂问题会自动拆分为多路检索。开启会显著增加回答延迟，但可提升检索与复杂问题回答质量。"
+        )
+        query_tip.setProperty("muted", True)
+        query_tip.setWordWrap(True)
+        enhancement_layout.addWidget(query_tip)
+        enhancement_layout.addSpacing(6)
+        enhancement_layout.addWidget(self.context_expansion_checkbox)
+        expansion_tip = QLabel(
+            "让模型补充命中证据的前后片段，使回答得到更完整的上下文。开启会显著增加回答延迟，但可提升情节、对话与前后文问题的回答质量。"
+        )
+        expansion_tip.setProperty("muted", True)
+        expansion_tip.setWordWrap(True)
+        enhancement_layout.addWidget(expansion_tip)
+        form.addRow("回答质量增强", enhancement_box)
         form.addRow("高级", self.show_debug_checkbox)
         layout.addLayout(form, 1)
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
+        self.refresh_models_button = QPushButton("刷新模型列表")
+        self.refresh_models_button.setProperty("secondary", True)
+        self.refresh_models_button.clicked.connect(lambda: self.refresh_model_options(show_message=True))
+        button_row.addWidget(self.refresh_models_button)
         self.save_settings_button = QPushButton("保存设置")
         self.save_settings_button.setProperty("primary", True)
         self.save_settings_button.clicked.connect(self.save_settings)
@@ -473,6 +575,12 @@ class StoryRagWindow(QMainWindow):
         settings[DEBUG_PANEL_SETTING] = (
             "1" if self.show_debug_checkbox is not None and self.show_debug_checkbox.isChecked() else "0"
         )
+        settings[QUERY_PREPROCESS_SETTING] = (
+            "true" if self.query_preprocess_checkbox is not None and self.query_preprocess_checkbox.isChecked() else "false"
+        )
+        settings[CONTEXT_EXPANSION_SETTING] = (
+            "true" if self.context_expansion_checkbox is not None and self.context_expansion_checkbox.isChecked() else "false"
+        )
         try:
             save_runtime_settings(settings)
         except Exception:
@@ -486,7 +594,86 @@ class StoryRagWindow(QMainWindow):
             return
         self._sync_debug_tab_visibility()
         self._append_log("运行设置已保存并应用。")
-        QMessageBox.information(self, "设置已保存", "API 与模型设置已写入 .env，并应用到当前运行。")
+        self.refresh_model_options(show_message=False)
+        QMessageBox.information(self, "设置已保存", "API、模型与回答质量增强设置已写入 .env，并应用到当前运行。")
+
+    def refresh_model_options(self, *, show_message: bool = True) -> None:
+        if self.model_refresh_worker is not None:
+            return
+        settings = self._current_settings_payload()
+        worker = FunctionWorker(load_chat_model_options, settings, fetch_from_api=True)
+        self.model_refresh_worker = worker
+        self.active_workers.append(worker)
+        if self.refresh_models_button is not None:
+            self.refresh_models_button.setEnabled(False)
+        if not self.busy:
+            self.status_label.setText("正在读取模型列表")
+        worker.signals.result.connect(partial(self._handle_model_options_loaded, show_message))
+        worker.signals.error.connect(partial(self._handle_model_options_error, show_message))
+        worker.signals.finished.connect(partial(self._handle_model_options_finished, worker))
+        self.thread_pool.start(worker)
+
+    def _current_settings_payload(self) -> dict[str, str]:
+        if not self.settings_inputs:
+            return load_runtime_settings()
+        settings = {key: field.text().strip() for key, field in self.settings_inputs.items()}
+        settings[DEBUG_PANEL_SETTING] = (
+            "1" if self.show_debug_checkbox is not None and self.show_debug_checkbox.isChecked() else "0"
+        )
+        settings[QUERY_PREPROCESS_SETTING] = (
+            "true" if self.query_preprocess_checkbox is not None and self.query_preprocess_checkbox.isChecked() else "false"
+        )
+        settings[CONTEXT_EXPANSION_SETTING] = (
+            "true" if self.context_expansion_checkbox is not None and self.context_expansion_checkbox.isChecked() else "false"
+        )
+        return settings
+
+    def _handle_model_options_loaded(self, show_message: bool, payload: dict) -> None:
+        options = list(payload.get("options", []) or [])
+        if not options:
+            return
+        self.model_options = options
+        source = str(payload.get("source") or "configured")
+        ask_current = self._preserved_model_value(
+            self._combo_model_value(self.ask_model_combo) if hasattr(self, "ask_model_combo") else "",
+            options,
+            source=source,
+        )
+        build_current = self._preserved_model_value(
+            self._combo_model_value(self.build_model_combo) if hasattr(self, "build_model_combo") else "",
+            options,
+            source=source,
+        )
+        self._populate_model_combo(self.ask_model_combo, options=options, preferred_value=ask_current)
+        self._populate_model_combo(self.build_model_combo, options=options, preferred_value=build_current)
+        error = str(payload.get("error") or "").strip()
+        if source == "api":
+            self._append_log(f"已从 API 读取 {len(options)} 个模型。")
+            if show_message:
+                QMessageBox.information(self, "模型列表已刷新", f"已从当前 API 读取 {len(options)} 个模型。")
+        elif error:
+            self._append_log(f"读取 API 模型列表失败，已使用默认模型：{error}")
+            if show_message:
+                QMessageBox.warning(self, "模型列表读取失败", f"已回退到设置中的默认模型。\n{error}")
+
+    def _handle_model_options_error(self, show_message: bool, traceback_text: str) -> None:
+        self._append_log(traceback_text)
+        if show_message:
+            QMessageBox.warning(
+                self,
+                "模型列表读取失败",
+                traceback_text.splitlines()[-1] if traceback_text else "未知错误",
+            )
+
+    def _handle_model_options_finished(self, worker: FunctionWorker) -> None:
+        if worker in self.active_workers:
+            self.active_workers.remove(worker)
+        if self.model_refresh_worker is worker:
+            self.model_refresh_worker = None
+        if self.refresh_models_button is not None:
+            self.refresh_models_button.setEnabled(True)
+        if not self.busy:
+            self.status_label.setText("就绪")
 
     def import_files(self) -> None:
         file_paths, _ = QFileDialog.getOpenFileNames(
@@ -513,6 +700,7 @@ class StoryRagWindow(QMainWindow):
             corpus_name=corpus_name,
             model=self._selected_build_model(),
             busy_text=f"正在导入并构建知识库：{corpus_name}",
+            progress_title="导入并构建知识库",
             success_handler=partial(self._handle_import_success, corpus_name),
             error_title="导入失败",
         )
@@ -537,6 +725,7 @@ class StoryRagWindow(QMainWindow):
             corpus_name,
             model=self._selected_build_model(),
             busy_text=f"正在重建知识库：{corpus_name}",
+            progress_title="重建知识库",
             success_handler=partial(self._handle_rebuild_success, corpus_name),
             error_title="重建失败",
         )
@@ -592,6 +781,7 @@ class StoryRagWindow(QMainWindow):
             corpus_name=corpus_name,
             model=self._selected_build_model(),
             busy_text=f"正在增量更新知识库：{corpus_name}",
+            progress_title="增量更新知识库",
             success_handler=partial(self._handle_incremental_success, corpus_name),
             error_title="增量更新失败",
         )
@@ -828,12 +1018,28 @@ class StoryRagWindow(QMainWindow):
         self._render_debug_table(format_debug_table(retrieval_result.chunks))
         self._append_log("问答完成，已刷新证据与调试面板。")
 
-    def _run_async(self, fn, *args, busy_text: str, success_handler, error_title: str, **kwargs) -> None:
+    def _run_async(
+        self,
+        fn,
+        *args,
+        busy_text: str,
+        success_handler,
+        error_title: str,
+        progress_title: str | None = None,
+        **kwargs,
+    ) -> None:
         if self.busy:
             return
         self.busy = True
         self._set_busy_state(True, busy_text)
         worker = FunctionWorker(fn, *args, **kwargs)
+        if progress_title:
+            worker.kwargs["progress_callback"] = (
+                lambda percent, message="", _worker=worker: _worker._emit("progress", int(percent), str(message))
+            )
+            worker.signals.progress.connect(self._handle_build_progress)
+            self.build_progress_worker = worker
+            self._show_build_progress(progress_title, busy_text)
         self.active_workers.append(worker)
         worker.signals.result.connect(partial(self._handle_worker_success, success_handler))
         worker.signals.error.connect(partial(self._handle_worker_error, error_title))
@@ -843,6 +1049,8 @@ class StoryRagWindow(QMainWindow):
     def _handle_worker_success(self, success_handler, result) -> None:
         logger.info("Desktop worker success signal received.")
         self._set_busy_state(False, "就绪")
+        if self.build_progress_worker is not None:
+            self._finish_build_progress(True, "处理完成")
         try:
             success_handler(result)
         except Exception:
@@ -858,12 +1066,32 @@ class StoryRagWindow(QMainWindow):
         logger.error("Desktop worker error signal received.")
         self._set_busy_state(False, "就绪")
         self._append_log(traceback_text)
+        if self.build_progress_worker is not None:
+            self._finish_build_progress(False, traceback_text.splitlines()[-1] if traceback_text else "处理失败")
         QMessageBox.critical(self, title, traceback_text.splitlines()[-1] if traceback_text else "未知错误")
 
     def _handle_worker_finished(self, worker: FunctionWorker) -> None:
         if worker in self.active_workers:
             self.active_workers.remove(worker)
+        if self.build_progress_worker is worker:
+            self.build_progress_worker = None
         logger.info(f"Desktop worker finished. active_workers={len(self.active_workers)}")
+
+    def _show_build_progress(self, title: str, status: str) -> None:
+        if self.build_progress_dialog is None:
+            self.build_progress_dialog = BuildProgressDialog(self)
+        self.build_progress_dialog.start(title, status)
+        self.build_progress_dialog.show()
+        self.build_progress_dialog.raise_()
+        self.build_progress_dialog.activateWindow()
+
+    def _handle_build_progress(self, percent: int, message: str) -> None:
+        if self.build_progress_dialog is not None:
+            self.build_progress_dialog.set_progress(percent, message)
+
+    def _finish_build_progress(self, success: bool, message: str) -> None:
+        if self.build_progress_dialog is not None:
+            self.build_progress_dialog.finish(success=success, message=message)
 
     def _set_busy_state(self, busy: bool, text: str) -> None:
         self.busy = busy
@@ -1183,6 +1411,27 @@ class StoryRagWindow(QMainWindow):
             return 660
         return max(360, int(self.chat_scroll.viewport().width() * 0.66))
 
+    def open_log_window(self) -> None:
+        if self.log_dialog is None:
+            self.log_dialog = LogViewerDialog(self)
+            self.log_dialog.clearRequested.connect(self._clear_log_lines)
+        self.log_dialog.set_lines(self.log_lines)
+        self.log_dialog.show()
+        self.log_dialog.raise_()
+        self.log_dialog.activateWindow()
+
+    def _record_log_line(self, line: str) -> None:
+        self.log_lines.append(line)
+        if len(self.log_lines) > MAX_LOG_LINES:
+            del self.log_lines[: len(self.log_lines) - MAX_LOG_LINES]
+        if self.log_dialog is not None and self.log_dialog.isVisible():
+            self.log_dialog.append_line(line)
+
+    def _clear_log_lines(self) -> None:
+        self.log_lines.clear()
+        if self.log_dialog is not None:
+            self.log_dialog.clear()
+
     def _append_log(self, text: str) -> None:
         logger.info(str(text))
 
@@ -1220,20 +1469,69 @@ class StoryRagWindow(QMainWindow):
                 volumes[corpus_name] = sorted(set(child_indices))
         return {"corpora": selected, "volumes": volumes}
 
-    def _populate_model_combo(self, combo: DropdownSelect) -> None:
-        options = [
-            ("Pro", "dsv4pro"),
-            ("Flash", "dsv4flash"),
-        ]
-        for label, value in options:
+    def _populate_model_combo(
+        self,
+        combo: DropdownSelect,
+        *,
+        options: list[dict[str, str]] | None = None,
+        preferred_value: str | None = None,
+    ) -> None:
+        active_options = options or self.model_options
+        if not active_options:
+            payload = load_chat_model_options(fetch_from_api=False)
+            active_options = list(payload.get("options", []) or [])
+            self.model_options = active_options
+
+        current_value = (preferred_value or self._combo_model_value(combo)).strip()
+        combo.clear()
+        values: list[str] = []
+        selected_index = 0
+        for index, option in enumerate(active_options):
+            value = str(option.get("value") or option.get("label") or "").strip()
+            if not value:
+                continue
+            label = str(option.get("label") or value).strip()
             combo.addItem(label, value)
-        combo.setCurrentIndex(0)
+            values.append(value)
+            if current_value and value == current_value:
+                selected_index = len(values) - 1
+        if current_value and current_value not in values:
+            combo.addItem(current_value, current_value)
+            selected_index = len(values)
+        if values or current_value:
+            combo.setCurrentIndex(selected_index)
 
     def _selected_ask_model(self) -> str:
-        return str(self.ask_model_combo.currentData() or "dsv4pro")
+        return self._combo_model_value(self.ask_model_combo) or "deepseek-v4-pro"
 
     def _selected_build_model(self) -> str:
-        return str(self.build_model_combo.currentData() or "dsv4pro")
+        return self._combo_model_value(self.build_model_combo) or "deepseek-v4-pro"
+
+    @staticmethod
+    def _combo_model_value(combo: DropdownSelect) -> str:
+        return str(combo.currentData() or combo.currentText() or "").strip()
+
+    @staticmethod
+    def _preserved_model_value(current: str, options: list[dict[str, str]], *, source: str) -> str:
+        current = str(current or "").strip()
+        if not current:
+            return ""
+        values = {str(option.get("value") or option.get("label") or "").strip() for option in options}
+        if current in values or source != "api":
+            return current
+        legacy_defaults = {
+            "dsv4pro",
+            "ds-v4-pro",
+            "deepseek-v4pro",
+            "deepseek-v4-pro",
+            "dsv4flash",
+            "ds-v4-flash",
+            "deepseek-v4flash",
+            "deepseek-v4-flash",
+        }
+        if current.lower() in legacy_defaults:
+            return ""
+        return current
 
     def _selected_context_payloads(self) -> list[dict]:
         selected = list(self.pinned_contexts)
