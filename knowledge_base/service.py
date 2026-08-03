@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
@@ -77,29 +77,37 @@ def build_vector_db_from_files(
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     incremental: bool = False,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> tuple[Chroma, list[Document]]:
     if not file_paths:
         raise ValueError("No .txt files were provided for indexing.")
 
     doc_dir = ensure_doc_dir(DOC_DIR)
     normalized_paths = [Path(path).resolve() for path in file_paths]
+    _emit_progress(progress_callback, 5, "已准备待处理文件")
     result = preprocess_files(
         normalized_paths,
         base_dir=doc_dir,
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
+        progress_callback=progress_callback,
+        progress_start=5,
+        progress_end=82,
     )
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the provided files.")
 
     ensure_processed_dir(PROCESSED_DIR)
+    _emit_progress(progress_callback, 84, "正在保存预处理结果")
     persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
 
     documents = [artifact_to_document(chunk) for chunk in result.chunks]
+    _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
     if incremental:
         vector_db = upsert_documents(documents, db_path=db_path)
     else:
         vector_db = rebuild_vector_db(documents, db_path=db_path)
+    _emit_progress(progress_callback, 100, "向量库构建完成")
     return vector_db, documents
 
 
@@ -110,6 +118,7 @@ def build_corpus_vector_db(
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> tuple[Chroma, list[Document]]:
     target_files = file_paths or get_corpus_txt_files(corpus_name, DOC_DIR)
     if not target_files:
@@ -117,22 +126,31 @@ def build_corpus_vector_db(
 
     doc_dir = ensure_doc_dir(DOC_DIR)
     normalized_paths = [Path(path).resolve() for path in target_files]
+    _emit_progress(progress_callback, 5, f"已准备知识库“{corpus_name}”的 {len(normalized_paths)} 个文件")
     result = preprocess_files(
         normalized_paths,
         base_dir=doc_dir,
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
+        progress_callback=progress_callback,
+        progress_start=5,
+        progress_end=82,
     )
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the provided files.")
 
     ensure_processed_dir(PROCESSED_DIR)
+    _emit_progress(progress_callback, 84, "正在保存预处理结果")
     persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
 
     documents = [artifact_to_document(chunk) for chunk in result.chunks]
+    _emit_progress(progress_callback, 88, "正在加载向量库")
     vector_db = _load_or_create_vector_db(Path(db_path))
+    _emit_progress(progress_callback, 91, f"正在清理“{corpus_name}”的旧向量")
     _delete_existing_corpus_documents(vector_db, corpus_name)
+    _emit_progress(progress_callback, 94, f"正在写入向量库：{len(documents)} 个 chunks")
     _add_documents(vector_db, documents)
+    _emit_progress(progress_callback, 100, "向量库构建完成")
     return vector_db, documents
 
 
@@ -143,12 +161,14 @@ def update_corpus_vector_db_incremental(
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> tuple[Chroma, list[Document], dict[str, Any]]:
     if not file_paths:
         raise ValueError("No .txt files were provided for incremental indexing.")
 
     doc_dir = ensure_doc_dir(DOC_DIR)
     normalized_paths = [Path(path).resolve() for path in file_paths]
+    _emit_progress(progress_callback, 5, "正在检查文件变化")
     existing = load_corpus_result(corpus_name, PROCESSED_DIR)
     existing_by_relative = {
         str(document.relative_path).replace("\\", "/"): document
@@ -167,6 +187,7 @@ def update_corpus_vector_db_incremental(
 
     vector_db = _load_or_create_vector_db(Path(db_path))
     if not changed_paths:
+        _emit_progress(progress_callback, 100, "没有文件变化，增量更新完成")
         return vector_db, [], {
             "added_files": 0,
             "updated_files": 0,
@@ -180,6 +201,9 @@ def update_corpus_vector_db_incremental(
         base_dir=doc_dir,
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
+        progress_callback=progress_callback,
+        progress_start=12,
+        progress_end=78,
     )
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the selected files.")
@@ -196,8 +220,10 @@ def update_corpus_vector_db_incremental(
     ids_to_delete.extend(_role_index_chunk_ids(existing) if existing else [])
     if ids_to_delete:
         logger.info(f"Incremental update removes {len(ids_to_delete)} stale chunks before upsert.")
+        _emit_progress(progress_callback, 82, f"正在删除旧 chunks：{len(ids_to_delete)} 条")
         vector_db.delete(ids=sorted(set(ids_to_delete)))
 
+    _emit_progress(progress_callback, 86, "正在合并增量预处理结果")
     merged_result = _merge_corpus_results(
         corpus_name=corpus_name,
         existing=existing,
@@ -207,6 +233,7 @@ def update_corpus_vector_db_incremental(
     )
     merged_result = _rebuild_corpus_role_index_from_existing(corpus_name, merged_result)
     ensure_processed_dir(PROCESSED_DIR)
+    _emit_progress(progress_callback, 90, "正在保存增量结果")
     persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
 
     new_doc_ids = changed_doc_ids | _role_index_doc_ids(merged_result)
@@ -215,9 +242,11 @@ def update_corpus_vector_db_incremental(
         for chunk in merged_result.chunks
         if chunk.doc_id in changed_doc_ids or chunk.metadata.get("is_synthetic_role_index")
     ]
+    _emit_progress(progress_callback, 94, f"正在写入向量库：{len(documents)} 个 chunks")
     _add_documents(vector_db, documents)
     added_files = sum(1 for document in result.documents if document.doc_id not in replaced_doc_ids)
     updated_files = len(result.documents) - added_files
+    _emit_progress(progress_callback, 100, "增量更新完成")
     return vector_db, documents, {
         "added_files": added_files,
         "updated_files": updated_files,
@@ -234,6 +263,7 @@ def rebuild_existing_corpus(
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> tuple[Chroma, list[Document]]:
     target_files = get_corpus_txt_files(corpus_name, DOC_DIR)
     if not target_files:
@@ -244,7 +274,21 @@ def rebuild_existing_corpus(
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
         db_path=db_path,
+        progress_callback=progress_callback,
     )
+
+
+def _emit_progress(
+    progress_callback: Callable[[int, str], None] | None,
+    percent: int,
+    message: str,
+) -> None:
+    if progress_callback is None:
+        return
+    try:
+        progress_callback(max(0, min(100, int(percent))), message)
+    except Exception:
+        logger.debug("Progress callback failed.", exc_info=True)
 
 
 def _quick_load_text(path: Path, base_dir: Path) -> dict[str, str]:
@@ -485,6 +529,7 @@ def rebuild_vector_db(documents: list[Document], db_path: str = CHROMA_DB_DIR) -
             f"Temporary Chroma collection count mismatch: expected {len(documents)}, got {count}."
         )
 
+    _close_vector_db(vector_db)
     del vector_db
     time.sleep(0.5)
 
@@ -585,7 +630,26 @@ def _rebuild_vector_db_in_place(documents: list[Document], persist_path: Path) -
         )
 
     logger.info("Windows in-place Chroma rebuild completed.")
-    return load_vector_db(str(persist_path))
+    return vector_db
+
+
+def _close_vector_db(vector_db: Chroma) -> None:
+    client = getattr(vector_db, "_client", None)
+    if client is None:
+        return
+    system = getattr(client, "_system", None)
+    if system is not None:
+        try:
+            system.stop()
+        except Exception:
+            logger.debug("Failed to stop Chroma system cleanly.", exc_info=True)
+    identifier = getattr(client, "_identifier", None)
+    release_system = getattr(client, "_release_system", None)
+    if identifier and release_system is not None:
+        try:
+            release_system(identifier)
+        except Exception:
+            logger.debug("Failed to release Chroma system cache.", exc_info=True)
 
 
 def main() -> None:

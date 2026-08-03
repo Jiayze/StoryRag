@@ -1,8 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from langchain_core.documents import Document
+
+
+@dataclass(frozen=True)
+class QuerySubQuestion:
+    label: str
+    question: str
+    expected_target: str = ""
 
 
 @dataclass
@@ -24,6 +31,8 @@ class QueryPlan:
     target_volume: str | None
     target_volume_index: int | None
     used_llm_enrichment: bool = False
+    should_decompose: bool = False
+    sub_questions: list[QuerySubQuestion] = field(default_factory=list)
 
 
 @dataclass

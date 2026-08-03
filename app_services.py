@@ -8,7 +8,7 @@ import retrieval.embedding as retrieval_embedding
 import tempfile
 import zipfile
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from pathlib import Path
 
 from knowledge_base import (
@@ -22,7 +22,7 @@ from knowledge_base import (
     rebuild_existing_corpus,
     update_corpus_vector_db_incremental,
 )
-from llm import create_deepseek_client, ensure_embedding_key, normalize_deepseek_model
+from llm import create_deepseek_client, ensure_embedding_key, list_compatible_models, normalize_deepseek_model
 from preprocessing.storage import (
     CORPORA_DIRNAME,
     corpus_processed_dir,
@@ -39,6 +39,17 @@ from core import get_logger
 from core.config import CHUNK_OVERLAP, CHUNK_SIZE
 
 logger = get_logger(__name__)
+
+LEGACY_DEFAULT_CHAT_MODELS = {
+    "dsv4pro",
+    "ds-v4-pro",
+    "deepseek-v4pro",
+    "deepseek-v4-pro",
+    "dsv4flash",
+    "ds-v4-flash",
+    "deepseek-v4flash",
+    "deepseek-v4-flash",
+}
 
 
 def require_app_client():
@@ -89,23 +100,39 @@ def rebuild_knowledge_base_from_local_files(
     *,
     corpus_name: str,
     model: str | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> tuple[list[Path], int]:
     ensure_build_runtime()
+    _emit_progress(progress_callback, 1, "正在复制源文件")
     saved_paths = copy_local_files_to_corpus(file_paths, corpus_name=corpus_name)
     if not saved_paths:
         raise ValueError("No valid local txt files were selected for import.")
+    _emit_progress(progress_callback, 4, f"已复制 {len(saved_paths)} 个文件，开始构建向量库")
     build_corpus_vector_db(
         corpus_name,
         file_paths=get_corpus_txt_files(corpus_name, DOC_DIR),
         llm_model=normalize_deepseek_model(model) if model else None,
+        progress_callback=progress_callback,
     )
     file_count = len(get_all_txt_files(DOC_DIR))
+    _emit_progress(progress_callback, 100, "知识库构建完成")
     return saved_paths, file_count
 
 
-def rebuild_selected_corpus(corpus_name: str, *, model: str | None = None) -> int:
+def rebuild_selected_corpus(
+    corpus_name: str,
+    *,
+    model: str | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
+) -> int:
     ensure_build_runtime()
-    rebuild_existing_corpus(corpus_name, llm_model=normalize_deepseek_model(model) if model else None)
+    _emit_progress(progress_callback, 1, f"开始重建知识库“{corpus_name}”")
+    rebuild_existing_corpus(
+        corpus_name,
+        llm_model=normalize_deepseek_model(model) if model else None,
+        progress_callback=progress_callback,
+    )
+    _emit_progress(progress_callback, 100, "知识库重建完成")
     return len(get_all_txt_files(DOC_DIR))
 
 
@@ -114,18 +141,23 @@ def update_corpus_incrementally(
     *,
     corpus_name: str,
     model: str | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     ensure_build_runtime()
+    _emit_progress(progress_callback, 1, "正在复制增量文件")
     saved_paths = copy_local_files_to_corpus(file_paths, corpus_name=corpus_name)
     if not saved_paths:
         raise ValueError("No valid local txt files were selected for incremental update.")
+    _emit_progress(progress_callback, 4, f"已复制 {len(saved_paths)} 个文件，开始增量更新")
     _, _, stats = update_corpus_vector_db_incremental(
         corpus_name,
         file_paths=saved_paths,
         llm_model=normalize_deepseek_model(model) if model else None,
+        progress_callback=progress_callback,
     )
     stats["saved_files"] = len(saved_paths)
     stats["file_count"] = len(get_all_txt_files(DOC_DIR))
+    _emit_progress(progress_callback, 100, "增量更新完成")
     return stats
 
 
@@ -174,6 +206,19 @@ def _estimate_chunk_count(char_count: int) -> int:
     if char_count <= 0:
         return 0
     return max(1, (char_count + step - 1) // step)
+
+
+def _emit_progress(
+    progress_callback: Callable[[int, str], None] | None,
+    percent: int,
+    message: str,
+) -> None:
+    if progress_callback is None:
+        return
+    try:
+        progress_callback(max(0, min(100, int(percent))), message)
+    except Exception:
+        logger.debug("Progress callback failed.", exc_info=True)
 
 
 def load_alias_entries(corpus_name: str | None = None) -> dict[str, list[dict]] | list[dict]:
@@ -288,7 +333,57 @@ def load_runtime_settings() -> dict[str, str]:
         "SILICONFLOW_API_KEY": os.getenv("SILICONFLOW_API_KEY", ""),
         "SILICONFLOW_API_BASE": os.getenv("SILICONFLOW_API_BASE", "https://api.siliconflow.cn/v1"),
         "RAG_EMBEDDING_MODEL": os.getenv("RAG_EMBEDDING_MODEL", "BAAI/bge-m3"),
+        "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": os.getenv("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true"),
+        "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK": os.getenv("RAG_CONTEXT_EXPANSION_USE_DEEPSEEK", "true"),
         "STORYRAG_SHOW_DEBUG_PANEL": os.getenv("STORYRAG_SHOW_DEBUG_PANEL", "0"),
+    }
+
+
+def load_chat_model_options(
+    settings: dict[str, str] | None = None,
+    *,
+    fetch_from_api: bool = True,
+) -> dict[str, Any]:
+    active_settings = dict(load_runtime_settings())
+    if settings:
+        active_settings.update({key: str(value).strip() for key, value in settings.items()})
+
+    raw_configured_model = str(active_settings.get("DEEPSEEK_MODEL") or "").strip()
+    configured_model = normalize_deepseek_model(raw_configured_model or "deepseek-v4-pro")
+    api_models: list[str] = []
+    error = ""
+    if fetch_from_api and active_settings.get("DEEPSEEK_API_KEY"):
+        try:
+            api_models = list_compatible_models(
+                api_key=active_settings.get("DEEPSEEK_API_KEY"),
+                base_url=active_settings.get("DEEPSEEK_API_BASE") or "https://api.deepseek.com",
+            )
+        except Exception as exc:
+            error = str(exc)
+            logger.warning("Failed to load model list from configured API: %s", exc)
+    api_models = sorted(set(api_models), key=str.lower)
+
+    options: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add_option(value: str) -> None:
+        model_id = normalize_deepseek_model(value)
+        if not model_id or model_id in seen:
+            return
+        seen.add(model_id)
+        options.append({"label": model_id, "value": model_id})
+
+    if api_models and raw_configured_model and raw_configured_model.lower() not in LEGACY_DEFAULT_CHAT_MODELS:
+        add_option(configured_model)
+    if not api_models:
+        add_option(configured_model)
+    for model_id in api_models:
+        add_option(model_id)
+
+    return {
+        "options": options,
+        "source": "api" if api_models else "configured",
+        "error": error,
     }
 
 
@@ -300,6 +395,8 @@ def save_runtime_settings(settings: dict[str, str]) -> None:
         "SILICONFLOW_API_KEY",
         "SILICONFLOW_API_BASE",
         "RAG_EMBEDDING_MODEL",
+        "RAG_QUERY_PREPROCESS_USE_DEEPSEEK",
+        "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK",
         "STORYRAG_SHOW_DEBUG_PANEL",
     }
     env_path = resolve_project_path(None, ".env")

@@ -119,7 +119,17 @@ DEEPSEEK_PREPROCESS_ENABLED = env_bool("RAG_PREPROCESS_USE_DEEPSEEK", "true")
 DEEPSEEK_CHAPTER_CHAR_LIMIT = env_int("RAG_PREPROCESS_CHAPTER_LLM_CHAR_LIMIT", 5000)
 DEEPSEEK_CHUNK_CHAR_LIMIT = env_int("RAG_PREPROCESS_CHUNK_LLM_CHAR_LIMIT", 2200)
 DEEPSEEK_ROLE_INDEX_CHAR_LIMIT = env_int("RAG_PREPROCESS_ROLE_INDEX_LLM_CHAR_LIMIT", 6000)
-QUERY_ENRICHMENT_ENABLED = env_bool("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")
+def query_enrichment_enabled() -> bool:
+    """Read dynamically so a saved desktop setting affects the next question."""
+    return env_bool("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")
+
+
+def context_expansion_enabled() -> bool:
+    """Read dynamically so a saved desktop setting affects the next question."""
+    return env_bool("RAG_CONTEXT_EXPANSION_USE_DEEPSEEK", "true")
+
+
+QUERY_ENRICHMENT_ENABLED = query_enrichment_enabled()
 # 建库时每章 chunk LLM 增强的并发线程数(这些调用是纯网络等待,用线程池加速)。
 # DeepSeek 并发上限很高(flash 2500 / pro 500),瓶颈在本地线程开销,32 兼顾速度与稳健。
 PREPROCESS_CONCURRENCY = env_int("RAG_PREPROCESS_CONCURRENCY", 32)

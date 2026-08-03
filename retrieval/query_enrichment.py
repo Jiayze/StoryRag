@@ -12,7 +12,7 @@ from openai import OpenAI
 from env_loader import load_project_env
 from core import get_logger
 from llm.client import DEEPSEEK_MODEL, create_deepseek_client, normalize_deepseek_model
-from core.config import QUERY_ENRICHMENT_CACHE_DIR, QUERY_ENRICHMENT_ENABLED
+from core.config import QUERY_ENRICHMENT_CACHE_DIR, query_enrichment_enabled
 
 
 load_project_env()
@@ -24,7 +24,7 @@ logger = get_logger(__name__)
 # 查询增强模型名保留在此(默认回退到 DEEPSEEK_MODEL,属模型层);
 # 开关与缓存目录已收口至 core.config。
 QUERY_ENRICHMENT_MODEL = os.getenv("RAG_QUERY_PREPROCESS_DEEPSEEK_MODEL", DEEPSEEK_MODEL)
-QUERY_ENRICHMENT_CACHE_VERSION = "v3"
+QUERY_ENRICHMENT_CACHE_VERSION = "v4"
 
 
 @dataclass(slots=True)
@@ -42,6 +42,8 @@ class QueryEnrichment:
     relation_intents: list[str] = field(default_factory=list)
     query_modes: list[str] = field(default_factory=list)
     is_open_ended: bool = False
+    should_decompose: bool = False
+    sub_questions: list[dict[str, str]] = field(default_factory=list)
     used_llm: bool = False
 
 
@@ -53,7 +55,7 @@ class DeepSeekQueryEnricher:
         model: str = QUERY_ENRICHMENT_MODEL,
         cache_dir: Path = QUERY_ENRICHMENT_CACHE_DIR,
     ) -> None:
-        self.enabled = QUERY_ENRICHMENT_ENABLED if enabled is None else enabled
+        self.enabled = query_enrichment_enabled() if enabled is None else enabled
         self.model = normalize_deepseek_model(model)
         self.cache_dir = cache_dir
         self._client: OpenAI | None = None
@@ -141,6 +143,8 @@ def _system_prompt() -> str:
         "Allowed relation_intents: family, friend, enemy, mentor, helper.\n"
         "Allowed query_modes: fact, relation, causal, chapter_locator, first_appearance, character_list, open_ended.\n"
         "Set is_open_ended=true when the user asks for interpretation, analysis, motivations, themes,评价,看法,原因, or other broad explanatory questions that may need synthesis across evidence.\n"
+        "Also decide whether this question requires multiple independent RAG searches. Use should_decompose=true only for exhaustive, exclusivity, comparison, set-membership, or clearly multi-part questions.\n"
+        "When should_decompose=true, provide 2 to 6 concrete sub_questions. Each must be independently searchable and preserve the user's entities. For a simple fact or single causal question, set should_decompose=false and return an empty sub_questions list.\n"
         "Treat the user's narrative setup as claims to be verified, not as ground truth.\n"
         "Extract the smallest neutral core question for retrieval, and separate any factual premises the user assumed.\n"
         "If you cannot reliably infer a field, return an empty string or empty list. Never output placeholders like unknown, none, or n/a.\n"
@@ -158,7 +162,9 @@ def _system_prompt() -> str:
         "\"aliases\": string[],"
         "\"relation_intents\": string[],"
         "\"query_modes\": string[],"
-        "\"is_open_ended\": boolean"
+        "\"is_open_ended\": boolean,"
+        "\"should_decompose\": boolean,"
+        "\"sub_questions\": [{\"label\": string, \"question\": string, \"expected_target\": string}]"
         "}"
     )
 
@@ -187,20 +193,11 @@ def _normalize_query_enrichment(payload: dict[str, Any]) -> QueryEnrichment:
     is_open_ended = bool(payload.get("is_open_ended", False)) or "open_ended" in query_modes
     if is_open_ended and "open_ended" not in query_modes:
         query_modes.append("open_ended")
-    used_llm = any(
-        [
-            rewritten_query,
-            keywords,
-            persons,
-            locations,
-            events,
-            objects,
-            aliases,
-            relation_intents,
-            query_modes,
-            is_open_ended,
-        ]
-    )
+    should_decompose = bool(payload.get("should_decompose", False))
+    sub_questions = _normalize_sub_questions(payload.get("sub_questions"))
+    if should_decompose and len(sub_questions) <= 1:
+        should_decompose = False
+        sub_questions = []
     return QueryEnrichment(
         rewritten_query=rewritten_query,
         core_question=core_question,
@@ -215,7 +212,9 @@ def _normalize_query_enrichment(payload: dict[str, Any]) -> QueryEnrichment:
         relation_intents=relation_intents,
         query_modes=query_modes,
         is_open_ended=is_open_ended,
-        used_llm=used_llm,
+        should_decompose=should_decompose,
+        sub_questions=sub_questions,
+        used_llm=bool(payload),
     )
 
 
@@ -233,6 +232,31 @@ def _normalize_string_list(value: Any, *, limit: int) -> list[str]:
         if len(items) >= limit:
             break
     return items
+
+
+def _normalize_sub_questions(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    questions: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        question = str(item.get("question", "")).strip()
+        if not question or question in seen:
+            continue
+        seen.add(question)
+        label = str(item.get("label", "")).strip() or question[:16]
+        questions.append(
+            {
+                "label": label,
+                "question": question,
+                "expected_target": str(item.get("expected_target", "")).strip(),
+            }
+        )
+        if len(questions) >= 6:
+            break
+    return questions
 
 
 def _load_cached_query_enrichment(path: Path) -> QueryEnrichment | None:
@@ -261,5 +285,7 @@ def _write_cached_query_enrichment(path: Path, enrichment: QueryEnrichment) -> N
         "relation_intents": enrichment.relation_intents,
         "query_modes": enrichment.query_modes,
         "is_open_ended": enrichment.is_open_ended,
+        "should_decompose": enrichment.should_decompose,
+        "sub_questions": enrichment.sub_questions,
     }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 from core.config import (
     CHAPTER_SUMMARY_LENGTH,
@@ -323,6 +324,9 @@ def preprocess_files(
     *,
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
+    progress_callback: Callable[[int, str], None] | None = None,
+    progress_start: int = 0,
+    progress_end: int = 80,
 ) -> PreprocessingResult:
     if not file_paths:
         raise ValueError("No text files were provided for preprocessing.")
@@ -336,9 +340,12 @@ def preprocess_files(
         "Preprocessing started: "
         f"documents={len(file_paths)}, llm_enrichment={'on' if enricher else 'off'}."
     )
+    _emit_progress(progress_callback, progress_start, f"开始预处理 {len(file_paths)} 个文档")
 
     for doc_number, path in enumerate(file_paths, start=1):
         logger.info(f"Loading document {doc_number}/{len(file_paths)}: {path.name}")
+        doc_start, doc_end = _progress_slice(progress_start, progress_end, doc_number - 1, len(file_paths))
+        _emit_progress(progress_callback, doc_start, f"正在读取文档 {doc_number}/{len(file_paths)}：{path.name}")
         loaded = _load_text(path, base_dir=base_dir)
         lexicon = _build_entity_lexicon(loaded.normalized_text)
         doc_id = _stable_id("doc", loaded.relative_path, loaded.normalized_sha1)
@@ -353,6 +360,9 @@ def preprocess_files(
             chapters=doc_chapters,
             lexicon=lexicon,
             enricher=enricher,
+            progress_callback=progress_callback,
+            progress_start=doc_start,
+            progress_end=doc_end,
         )
         role_index_chunks = _build_role_index_chunks(
             loaded,
@@ -396,12 +406,14 @@ def preprocess_files(
         logger.info(
             f"Document {path.name} complete: cumulative_chapters={len(chapters)}, cumulative_chunks={len(chunks)}."
         )
+        _emit_progress(progress_callback, doc_end, f"文档 {doc_number}/{len(file_paths)} 处理完成：{path.name}")
 
     relations = _build_relations(chunks)
     logger.info(
         f"Preprocessing completed: documents={len(documents)}, chapters={len(chapters)}, "
         f"chunks={len(chunks)}, relations={len(relations)}."
     )
+    _emit_progress(progress_callback, progress_end, "预处理完成，正在整理结果")
 
     return PreprocessingResult(
         pipeline_version=PIPELINE_VERSION,
@@ -611,12 +623,21 @@ def _chunk_document(
     chapters: list[ChapterArtifact],
     lexicon: EntityLexicon,
     enricher,
+    progress_callback: Callable[[int, str], None] | None = None,
+    progress_start: int = 0,
+    progress_end: int = 80,
 ) -> list[ChunkArtifact]:
     chunks: list[ChunkArtifact] = []
     chunk_index = 0
 
     total_chapters = len(chapters)
     for chapter_number, chapter in enumerate(chapters, start=1):
+        chapter_start, chapter_end = _progress_slice(progress_start, progress_end, chapter_number - 1, total_chapters)
+        _emit_progress(
+            progress_callback,
+            chapter_start,
+            f"正在处理章节 {chapter_number}/{total_chapters}：{chapter.title}",
+        )
         logger.info(
             f"Processing chapter {chapter_number}/{total_chapters}: {chapter.title} "
             f"(chars={len(chapter.text)})."
@@ -711,6 +732,11 @@ def _chunk_document(
                 f"Chapter {chapter.title}: enriching {len(prepared_chunks)} chunks "
                 f"with concurrency={workers}."
             )
+            _emit_progress(
+                progress_callback,
+                min(chapter_end, chapter_start + max(1, (chapter_end - chapter_start) // 2)),
+                f"正在增强章节 {chapter_number}/{total_chapters}：{chapter.title}",
+            )
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 list(executor.map(_enrich_one, prepared_chunks))
 
@@ -784,8 +810,35 @@ def _chunk_document(
         logger.info(
             f"Chapter {chapter.title} complete: produced {len(chapter_chunk_ids)} chunks."
         )
+        _emit_progress(
+            progress_callback,
+            chapter_end,
+            f"章节 {chapter_number}/{total_chapters} 完成：{chapter.title}",
+        )
 
     return chunks
+
+
+def _emit_progress(
+    progress_callback: Callable[[int, str], None] | None,
+    percent: int,
+    message: str,
+) -> None:
+    if progress_callback is None:
+        return
+    try:
+        progress_callback(max(0, min(100, int(percent))), message)
+    except Exception:
+        logger.debug("Progress callback failed.", exc_info=True)
+
+
+def _progress_slice(start: int, end: int, index: int, total: int) -> tuple[int, int]:
+    if total <= 0:
+        return start, end
+    span = max(0, end - start)
+    item_start = start + int(span * index / total)
+    item_end = start + int(span * (index + 1) / total)
+    return item_start, max(item_start, item_end)
 
 
 def _extract_metadata(text: str, *, keywords: list[str], lexicon: EntityLexicon) -> dict[str, list[str]]:

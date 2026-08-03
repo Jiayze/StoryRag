@@ -27,8 +27,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("StoryRAG Desktop")
     apply_theme(app)
 
-    window = StoryRagWindow()
-    if "--smoke-test" in argv:
+    is_smoke_test = "--smoke-test" in argv
+    window = StoryRagWindow(auto_refresh_models=not is_smoke_test)
+    if is_smoke_test:
         print("SMOKE_OK")
         return 0
 
