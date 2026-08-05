@@ -52,7 +52,7 @@ LEGACY_DEFAULT_CHAT_MODELS = {
 }
 
 MIN_TOP_K = 1
-MAX_TOP_K = 20
+MAX_TOP_K = 10
 
 
 def normalize_top_k(value: Any) -> int:

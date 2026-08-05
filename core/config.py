@@ -83,7 +83,7 @@ BGE_QUERY_PREFIX = env_str("RAG_QUERY_PREFIX", "为这个句子生成表示以�
 # --------------------------------------------------------------------------- #
 # 检索:召回与排序                                                              #
 # --------------------------------------------------------------------------- #
-DEFAULT_TOP_K = env_int("RAG_TOP_K", 6)
+DEFAULT_TOP_K = env_int("RAG_TOP_K", 3)
 DEFAULT_FETCH_K = env_int("RAG_FETCH_K", 40)
 DEFAULT_KEYWORD_FETCH_K = env_int("RAG_KEYWORD_FETCH_K", 8)
 DEFAULT_MAX_KEYWORDS = env_int("RAG_MAX_KEYWORDS", 6)

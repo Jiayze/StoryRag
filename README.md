@@ -72,7 +72,7 @@ DEEPSEEK_API_BASE=https://api.deepseek.com
 RAG_EMBEDDING_MODEL=BAAI/bge-m3
 SILICONFLOW_API_BASE=https://api.siliconflow.cn/v1
 RAG_EMBEDDING_CONCURRENCY=8       # Embedding 建库并发数,长建库不建议 >16
-RAG_TOP_K=6                       # 最终保留的检索片段数量,范围 1-20
+RAG_TOP_K=3                       # 最终保留的检索片段数量,范围 1-10
 RAG_QUERY_PREPROCESS_USE_DEEPSEEK=true    # 查询改写和多路检索规划
 RAG_DOC_DIR=docs
 RAG_PROCESSED_DIR=processed
@@ -83,7 +83,7 @@ RAG_CHROMA_DB_DIR=chroma_db
 
 `RAG_QUERY_PREPROCESS_USE_DEEPSEEK` 会让模型改写问题,并判断是否需要多路检索。检索默认会在本地为排名前 3 个候选片段补入前后相邻 chunk,不再额外调用模型。查询预处理会增加一次模型调用和回答延迟;本地上下文扩展会增加提示词长度,但能补全情节、对话与前后文。关闭查询预处理后,应用直接执行单路检索,不会自动规划多路检索。设置保存后会作用于下一次提问,无需重启应用。
 
-`RAG_TOP_K` 控制最终保留的检索片段数量,可在设置页修改为 1 到 20。数量越大,证据覆盖更广,但发送给回答模型的提示词也会更长。
+`RAG_TOP_K` 控制最终保留的检索片段数量,可在设置页修改为 1 到 10。数量越大,证据覆盖更广,但发送给回答模型的提示词也会更长。
 
 ## 使用
 

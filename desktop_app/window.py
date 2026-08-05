@@ -563,10 +563,10 @@ class StoryRagWindow(QMainWindow):
         try:
             parsed_top_k = int(raw_top_k)
         except ValueError:
-            QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 20 之间的整数。")
+            QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 10 之间的整数。")
             return
-        if not 1 <= parsed_top_k <= 20:
-            QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 20 之间的整数。")
+        if not 1 <= parsed_top_k <= 10:
+            QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 10 之间的整数。")
             return
         settings["RAG_TOP_K"] = str(normalize_top_k(parsed_top_k))
         settings[DEBUG_PANEL_SETTING] = (

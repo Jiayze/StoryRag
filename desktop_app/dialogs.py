@@ -261,7 +261,7 @@ class SettingsDialog(QDialog):
         "SILICONFLOW_API_KEY": "用于向量化建库和检索 query embedding",
         "SILICONFLOW_API_BASE": "例如：https://api.siliconflow.cn/v1",
         "RAG_EMBEDDING_MODEL": "例如：BAAI/bge-m3",
-        "RAG_TOP_K": "1 到 20，默认 6",
+        "RAG_TOP_K": "1 到 10，默认 3",
     }
 
     def __init__(self, settings: dict[str, str], parent=None) -> None:
