@@ -3,7 +3,6 @@ from __future__ import annotations
 from langchain_core.documents import Document
 
 import app_services
-from retrieval.context_expansion import context_expansion_enabled
 from retrieval.formatting import format_debug_table
 from retrieval.models import RankedChunk
 from retrieval.query_enrichment import DeepSeekQueryEnricher
@@ -38,8 +37,26 @@ def test_format_debug_table_omits_preview() -> None:
 
 def test_debug_panel_setting_defaults_to_hidden(monkeypatch) -> None:
     monkeypatch.delenv("STORYRAG_SHOW_DEBUG_PANEL", raising=False)
+    monkeypatch.delenv("RAG_TOP_K", raising=False)
 
     assert app_services.load_runtime_settings()["STORYRAG_SHOW_DEBUG_PANEL"] == "0"
+    assert app_services.load_runtime_settings()["RAG_TOP_K"] == "6"
+
+
+def test_top_k_setting_is_validated_and_applied(tmp_path, monkeypatch) -> None:
+    env_path = tmp_path / ".env"
+    monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
+
+    app_services.save_runtime_settings({"RAG_TOP_K": "12"})
+
+    assert "RAG_TOP_K=12" in env_path.read_text(encoding="utf-8")
+    assert app_services.load_runtime_settings()["RAG_TOP_K"] == "12"
+
+    app_services.save_runtime_settings({"RAG_TOP_K": "999"})
+    assert "RAG_TOP_K=20" in env_path.read_text(encoding="utf-8")
+
+    app_services.save_runtime_settings({"RAG_TOP_K": "not-a-number"})
+    assert "RAG_TOP_K=6" in env_path.read_text(encoding="utf-8")
 
 
 def test_save_runtime_settings_persists_debug_panel_flag(tmp_path, monkeypatch) -> None:
@@ -61,22 +78,20 @@ def test_save_runtime_settings_persists_debug_panel_flag(tmp_path, monkeypatch) 
     assert app_services.load_runtime_settings()["STORYRAG_SHOW_DEBUG_PANEL"] == "0"
 
 
-def test_save_runtime_settings_persists_retrieval_quality_switches(tmp_path, monkeypatch) -> None:
+def test_save_runtime_settings_persists_query_preprocess_switch(tmp_path, monkeypatch) -> None:
     env_path = tmp_path / ".env"
 
     monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
     app_services.save_runtime_settings(
         {
             "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": "false",
-            "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK": "false",
         }
     )
 
     persisted = env_path.read_text(encoding="utf-8")
     assert "RAG_QUERY_PREPROCESS_USE_DEEPSEEK=false" in persisted
-    assert "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK=false" in persisted
+    assert "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK" not in persisted
     assert DeepSeekQueryEnricher().enabled is False
-    assert context_expansion_enabled() is False
 
 
 def test_load_chat_model_options_uses_configured_model_without_api_key(monkeypatch) -> None:

@@ -22,7 +22,6 @@ from .config import (
     DEFAULT_SUMMARY_WEIGHT,
     DEFAULT_TOP_K,
 )
-from .context_expansion import context_expansion_enabled, decide_chunk_expansions
 from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .metadata import metadata_list, restore_runtime_metadata
 from .query import (
@@ -152,7 +151,7 @@ def retrieve_context(
         ranked = _prioritize_keyword_hits(ranked, query_plan)
     ranked = _select_diverse(ranked, top_k=top_k)
     if expand_neighbors is None:
-        expand_neighbors = context_expansion_enabled()
+        expand_neighbors = True
     if expand_neighbors:
         ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
 
@@ -744,53 +743,51 @@ def _expand_with_adjacent_chunks(
 
     anchor_count = min(3, len(ranked))
     anchor_items = ranked[:anchor_count]
-    decisions = decide_chunk_expansions(
-        question=query,
-        candidates=[
-            {
-                "chunk_id": str(restore_runtime_metadata(item.document.metadata or {}).get("chunk_id", "")).strip(),
-                "chapter": str(restore_runtime_metadata(item.document.metadata or {}).get("chapter", "")).strip(),
-                "text": item.document.page_content,
-            }
-            for item in anchor_items
-        ],
-        max_candidates=anchor_count,
-        model=model,
-    )
+    # Neighbor expansion is deterministic. The former LLM judge only decided
+    # whether to fetch the previous/next chunk, adding an extra request without
+    # changing the retrieval ranking. Keep the top three anchors and fetch both
+    # adjacent chunks locally; the final answering model can judge their value.
     logger.info(
-        f"Context expansion decisions: anchors={anchor_count}, decisions={len(decisions)}."
+        f"Context expansion using local adjacency: anchors={anchor_count}, "
+        "directions=prev,next."
     )
     expansion_requests: dict[str, dict[str, str]] = {}
     neighbor_ids: list[str] = []
+    ranked_chunk_ids = {
+        str(restore_runtime_metadata(item.document.metadata or {}).get("chunk_id", "")).strip()
+        for item in ranked
+    }
+    claimed_neighbor_ids: set[str] = set()
+    skipped_duplicate_neighbors = 0
 
     for item in anchor_items:
         metadata = restore_runtime_metadata(item.document.metadata or {})
         chunk_id = str(metadata.get("chunk_id", "")).strip()
-        decision = decisions.get(chunk_id)
-        if decision is None:
-            # fallback: if no DS decision, keep the old conservative expansion
-            prev_flag = True
-            next_flag = True
-            expansion_reason = ""
-        else:
-            if not decision.is_high_value:
-                continue
-            prev_flag = decision.need_prev_chunk
-            next_flag = decision.need_next_chunk
-            expansion_reason = decision.reason
+        if not chunk_id:
+            continue
+        prev_neighbor = str(metadata.get("prev_chunk_id") or "").strip()
+        next_neighbor = str(metadata.get("next_chunk_id") or "").strip()
+        request = expansion_requests.setdefault(chunk_id, {})
+        if prev_neighbor:
+            if prev_neighbor in ranked_chunk_ids or prev_neighbor in claimed_neighbor_ids:
+                skipped_duplicate_neighbors += 1
+            else:
+                request["prev"] = prev_neighbor
+                claimed_neighbor_ids.add(prev_neighbor)
+                neighbor_ids.append(prev_neighbor)
+        if next_neighbor:
+            if next_neighbor in ranked_chunk_ids or next_neighbor in claimed_neighbor_ids:
+                skipped_duplicate_neighbors += 1
+            else:
+                request["next"] = next_neighbor
+                claimed_neighbor_ids.add(next_neighbor)
+                neighbor_ids.append(next_neighbor)
 
-        if prev_flag:
-            neighbor = str(metadata.get("prev_chunk_id") or "").strip()
-            if neighbor:
-                expansion_requests.setdefault(chunk_id, {})["prev"] = neighbor
-                neighbor_ids.append(neighbor)
-        if next_flag:
-            neighbor = str(metadata.get("next_chunk_id") or "").strip()
-            if neighbor:
-                expansion_requests.setdefault(chunk_id, {})["next"] = neighbor
-                neighbor_ids.append(neighbor)
-        if expansion_reason:
-            expansion_requests.setdefault(chunk_id, {})["reason"] = expansion_reason
+    if skipped_duplicate_neighbors:
+        logger.info(
+            f"Context expansion skipped {skipped_duplicate_neighbors} duplicate neighbors already ranked "
+            "or claimed by a higher-ranked anchor."
+        )
 
     if not neighbor_ids:
         logger.info("Context expansion selected 0 neighbor chunks.")

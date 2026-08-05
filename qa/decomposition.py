@@ -34,6 +34,7 @@ def answer_with_decomposition(
     question_history: list[dict[str, str] | str] | None = None,
     selected_contexts: list[dict[str, Any] | object] | None = None,
     model: str | None = None,
+    top_k: int | None = None,
 ):
     active_model = normalize_deepseek_model(model or DEEPSEEK_MODEL)
     logger.info(f"Decomposition QA started for question: {question[:120]}")
@@ -57,6 +58,7 @@ def answer_with_decomposition(
             active_model=active_model,
             alias_hints=alias_hints,
             query_plan=query_plan,
+            top_k=top_k,
         )
 
     plan = DecompositionPlan(
@@ -74,12 +76,13 @@ def answer_with_decomposition(
     # The final answer call is intentionally held until every local retrieval is complete.
     for sub_question in plan.sub_questions:
         logger.info(f"Retrieving sub-question: {sub_question.question[:120]}")
+        route_top_k = min(top_k or 4, 4)
         retrieval_result = retrieve_context(
             vector_db,
             sub_question.question,
             corpus_names=corpus_names,
             search_scope=search_scope,
-            top_k=4,
+            top_k=route_top_k,
             model=active_model,
             use_llm_enrichment=False,
         )
@@ -127,6 +130,7 @@ def _answer_single_query(
     active_model: str,
     alias_hints: list[dict[str, str]],
     query_plan: QueryPlan,
+    top_k: int | None,
 ):
     logger.info("Single-query retrieval started.")
     retrieval_result = retrieve_context(
@@ -136,6 +140,7 @@ def _answer_single_query(
         search_scope=search_scope,
         model=active_model,
         query_plan=query_plan,
+        top_k=top_k,
     )
     logger.info(f"Single-query retrieval completed with {len(retrieval_result.chunks)} ranked chunks.")
     selected_context_text = format_selected_contexts(selected_contexts)

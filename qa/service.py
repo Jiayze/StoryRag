@@ -20,6 +20,7 @@ def answer_with_evidence(
     question_history: list[dict[str, str] | str] | None = None,
     selected_contexts: list[dict[str, Any] | object] | None = None,
     model: str | None = None,
+    top_k: int | None = None,
 ):
     logger.info(f"QA started for question: {question[:120]}")
     result = answer_with_decomposition(
@@ -31,6 +32,7 @@ def answer_with_evidence(
         question_history=question_history,
         selected_contexts=selected_contexts,
         model=model,
+        top_k=top_k,
     )
     logger.info("QA finished.")
     return result

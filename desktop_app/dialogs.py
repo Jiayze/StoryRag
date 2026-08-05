@@ -251,6 +251,7 @@ class SettingsDialog(QDialog):
         "SILICONFLOW_API_KEY": "Embedding API Key",
         "SILICONFLOW_API_BASE": "Embedding API Base",
         "RAG_EMBEDDING_MODEL": "Embedding 模型",
+        "RAG_TOP_K": "最终保留数量（top_k）",
     }
 
     FIELD_HINTS = {
@@ -260,6 +261,7 @@ class SettingsDialog(QDialog):
         "SILICONFLOW_API_KEY": "用于向量化建库和检索 query embedding",
         "SILICONFLOW_API_BASE": "例如：https://api.siliconflow.cn/v1",
         "RAG_EMBEDDING_MODEL": "例如：BAAI/bge-m3",
+        "RAG_TOP_K": "1 到 20，默认 6",
     }
 
     def __init__(self, settings: dict[str, str], parent=None) -> None:
@@ -271,10 +273,6 @@ class SettingsDialog(QDialog):
         self.query_preprocess_checkbox = QCheckBox("启用查询预处理与自动问题拆分")
         self.query_preprocess_checkbox.setChecked(
             str(settings.get("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")).strip().lower() == "true"
-        )
-        self.context_expansion_checkbox = QCheckBox("启用上下文扩展")
-        self.context_expansion_checkbox.setChecked(
-            str(settings.get("RAG_CONTEXT_EXPANSION_USE_DEEPSEEK", "true")).strip().lower() == "true"
         )
         self.show_debug_checkbox = QCheckBox("显示调试面板")
         self.show_debug_checkbox.setChecked(str(settings.get("STORYRAG_SHOW_DEBUG_PANEL", "0")).strip() == "1")
@@ -317,14 +315,6 @@ class SettingsDialog(QDialog):
         query_tip.setProperty("muted", True)
         query_tip.setWordWrap(True)
         enhancement_layout.addWidget(query_tip)
-        enhancement_layout.addSpacing(6)
-        enhancement_layout.addWidget(self.context_expansion_checkbox)
-        expansion_tip = QLabel(
-            "让模型补充命中证据的前后片段，使回答得到更完整的上下文。开启会显著增加回答延迟，但可提升情节、对话与前后文问题的回答质量。"
-        )
-        expansion_tip.setProperty("muted", True)
-        expansion_tip.setWordWrap(True)
-        enhancement_layout.addWidget(expansion_tip)
         form.addRow("回答质量增强", enhancement_box)
         form.addRow("高级", self.show_debug_checkbox)
 
@@ -338,7 +328,6 @@ class SettingsDialog(QDialog):
     def settings(self) -> dict[str, str]:
         values = {key: field.text().strip() for key, field in self.inputs.items()}
         values["RAG_QUERY_PREPROCESS_USE_DEEPSEEK"] = "true" if self.query_preprocess_checkbox.isChecked() else "false"
-        values["RAG_CONTEXT_EXPANSION_USE_DEEPSEEK"] = "true" if self.context_expansion_checkbox.isChecked() else "false"
         values["STORYRAG_SHOW_DEBUG_PANEL"] = "1" if self.show_debug_checkbox.isChecked() else "0"
         return values
 

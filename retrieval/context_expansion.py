@@ -4,15 +4,10 @@ import json
 from dataclasses import dataclass
 
 from core import get_logger
-from core.config import context_expansion_enabled as _context_expansion_enabled
 from llm.client import DEEPSEEK_MODEL, create_deepseek_client, normalize_deepseek_model
 
 
 logger = get_logger(__name__)
-
-
-def context_expansion_enabled() -> bool:
-    return _context_expansion_enabled()
 
 
 @dataclass(slots=True)

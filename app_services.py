@@ -36,7 +36,7 @@ from qa import answer_with_evidence, build_followup_payload_options
 from retrieval import CHROMA_COLLECTION_NAME, CHROMA_DB_DIR, COLLECTION_METADATA, PROCESSED_DIR, load_vector_db
 from env_loader import resolve_project_path
 from core import get_logger
-from core.config import CHUNK_OVERLAP, CHUNK_SIZE
+from core.config import CHUNK_OVERLAP, CHUNK_SIZE, DEFAULT_TOP_K
 
 logger = get_logger(__name__)
 
@@ -50,6 +50,17 @@ LEGACY_DEFAULT_CHAT_MODELS = {
     "deepseek-v4flash",
     "deepseek-v4-flash",
 }
+
+MIN_TOP_K = 1
+MAX_TOP_K = 20
+
+
+def normalize_top_k(value: Any) -> int:
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_TOP_K
+    return max(MIN_TOP_K, min(MAX_TOP_K, parsed))
 
 
 def require_app_client():
@@ -333,8 +344,8 @@ def load_runtime_settings() -> dict[str, str]:
         "SILICONFLOW_API_KEY": os.getenv("SILICONFLOW_API_KEY", ""),
         "SILICONFLOW_API_BASE": os.getenv("SILICONFLOW_API_BASE", "https://api.siliconflow.cn/v1"),
         "RAG_EMBEDDING_MODEL": os.getenv("RAG_EMBEDDING_MODEL", "BAAI/bge-m3"),
+        "RAG_TOP_K": os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K)),
         "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": os.getenv("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true"),
-        "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK": os.getenv("RAG_CONTEXT_EXPANSION_USE_DEEPSEEK", "true"),
         "STORYRAG_SHOW_DEBUG_PANEL": os.getenv("STORYRAG_SHOW_DEBUG_PANEL", "0"),
     }
 
@@ -395,13 +406,15 @@ def save_runtime_settings(settings: dict[str, str]) -> None:
         "SILICONFLOW_API_KEY",
         "SILICONFLOW_API_BASE",
         "RAG_EMBEDDING_MODEL",
+        "RAG_TOP_K",
         "RAG_QUERY_PREPROCESS_USE_DEEPSEEK",
-        "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK",
         "STORYRAG_SHOW_DEBUG_PANEL",
     }
     env_path = resolve_project_path(None, ".env")
     existing_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
     incoming = {key: str(value).strip() for key, value in settings.items() if key in allowed}
+    if "RAG_TOP_K" in incoming:
+        incoming["RAG_TOP_K"] = str(normalize_top_k(incoming["RAG_TOP_K"]))
     written: set[str] = set()
     output: list[str] = []
     for line in existing_lines:
@@ -721,6 +734,7 @@ def ask_story_question(
     question_history: list[dict[str, str] | str] | None = None,
     selected_contexts: list[dict] | None = None,
     model: str | None = None,
+    top_k: int | None = None,
     client=None,
     vector_db=None,
 ) -> dict[str, Any]:
@@ -741,6 +755,7 @@ def ask_story_question(
         question_history=question_history,
         selected_contexts=selected_contexts,
         model=active_model,
+        top_k=normalize_top_k(top_k if top_k is not None else os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K))),
     )
     return {
         "retrieval_result": retrieval_result,

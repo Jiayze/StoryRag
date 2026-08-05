@@ -46,6 +46,7 @@ from app_services import (
     load_chat_model_options,
     load_runtime_settings,
     load_workspace_snapshot,
+    normalize_top_k,
     preview_incremental_update,
     rebuild_knowledge_base_from_local_files,
     rebuild_selected_corpus,
@@ -65,7 +66,6 @@ logger = get_logger(__name__)
 
 DEBUG_PANEL_SETTING = "STORYRAG_SHOW_DEBUG_PANEL"
 QUERY_PREPROCESS_SETTING = "RAG_QUERY_PREPROCESS_USE_DEEPSEEK"
-CONTEXT_EXPANSION_SETTING = "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK"
 MAX_LOG_LINES = 3000
 
 
@@ -112,7 +112,6 @@ class StoryRagWindow(QMainWindow):
         self.settings_inputs: dict[str, QLineEdit] = {}
         self.show_debug_checkbox: QCheckBox | None = None
         self.query_preprocess_checkbox: QCheckBox | None = None
-        self.context_expansion_checkbox: QCheckBox | None = None
         self.save_settings_button: QPushButton | None = None
         self.refresh_models_button: QPushButton | None = None
         self.model_options: list[dict[str, str]] = []
@@ -512,10 +511,6 @@ class StoryRagWindow(QMainWindow):
         self.query_preprocess_checkbox.setChecked(
             str(settings.get(QUERY_PREPROCESS_SETTING, "true")).strip().lower() == "true"
         )
-        self.context_expansion_checkbox = QCheckBox("启用上下文扩展")
-        self.context_expansion_checkbox.setChecked(
-            str(settings.get(CONTEXT_EXPANSION_SETTING, "true")).strip().lower() == "true"
-        )
         enhancement_box = QWidget()
         enhancement_layout = QVBoxLayout(enhancement_box)
         enhancement_layout.setContentsMargins(0, 0, 0, 0)
@@ -527,14 +522,6 @@ class StoryRagWindow(QMainWindow):
         query_tip.setProperty("muted", True)
         query_tip.setWordWrap(True)
         enhancement_layout.addWidget(query_tip)
-        enhancement_layout.addSpacing(6)
-        enhancement_layout.addWidget(self.context_expansion_checkbox)
-        expansion_tip = QLabel(
-            "让模型补充命中证据的前后片段，使回答得到更完整的上下文。开启会显著增加回答延迟，但可提升情节、对话与前后文问题的回答质量。"
-        )
-        expansion_tip.setProperty("muted", True)
-        expansion_tip.setWordWrap(True)
-        enhancement_layout.addWidget(expansion_tip)
         form.addRow("回答质量增强", enhancement_box)
         form.addRow("高级", self.show_debug_checkbox)
         layout.addLayout(form, 1)
@@ -572,14 +559,21 @@ class StoryRagWindow(QMainWindow):
 
     def save_settings(self) -> None:
         settings = {key: field.text().strip() for key, field in self.settings_inputs.items()}
+        raw_top_k = settings.get("RAG_TOP_K", "")
+        try:
+            parsed_top_k = int(raw_top_k)
+        except ValueError:
+            QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 20 之间的整数。")
+            return
+        if not 1 <= parsed_top_k <= 20:
+            QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 20 之间的整数。")
+            return
+        settings["RAG_TOP_K"] = str(normalize_top_k(parsed_top_k))
         settings[DEBUG_PANEL_SETTING] = (
             "1" if self.show_debug_checkbox is not None and self.show_debug_checkbox.isChecked() else "0"
         )
         settings[QUERY_PREPROCESS_SETTING] = (
             "true" if self.query_preprocess_checkbox is not None and self.query_preprocess_checkbox.isChecked() else "false"
-        )
-        settings[CONTEXT_EXPANSION_SETTING] = (
-            "true" if self.context_expansion_checkbox is not None and self.context_expansion_checkbox.isChecked() else "false"
         )
         try:
             save_runtime_settings(settings)
@@ -622,9 +616,6 @@ class StoryRagWindow(QMainWindow):
         )
         settings[QUERY_PREPROCESS_SETTING] = (
             "true" if self.query_preprocess_checkbox is not None and self.query_preprocess_checkbox.isChecked() else "false"
-        )
-        settings[CONTEXT_EXPANSION_SETTING] = (
-            "true" if self.context_expansion_checkbox is not None and self.context_expansion_checkbox.isChecked() else "false"
         )
         return settings
 
