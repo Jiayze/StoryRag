@@ -34,7 +34,6 @@ from .query import (
 from .utils import char_grams, document_key, normalize_for_lexical, too_similar
 from .vectorstore import (
     embed_query_once,
-    similarity_search_by_embedding,
     similarity_search_with_score_by_embedding,
 )
 
@@ -95,7 +94,7 @@ def retrieve_context(
         k=safe_fetch_k,
         filter=metadata_filter or None,
     )
-    _merge_candidates(candidates, dense_results)
+    _merge_candidates(candidates, dense_results, source="dense")
 
     volume_filter = None if has_manual_volume_filter else _target_volume_filter(query_plan, metadata_filter)
     if volume_filter:
@@ -106,31 +105,23 @@ def retrieve_context(
                 k=min(max(top_k * 4, 12), collection_count),
                 filter=volume_filter,
             )
-            _merge_candidates(candidates, volume_results)
+            _merge_candidates(candidates, volume_results, source="volume")
         except Exception:
             logger.warning("分卷过滤检索失败,跳过该路召回", exc_info=True)
 
     for keyword in query_plan.keywords:
         try:
-            if metadata_filter:
-                keyword_results = _filtered_keyword_search(
-                    db,
-                    query_embedding,
-                    keyword,
-                    safe_keyword_fetch_k,
-                    metadata_filter,
-                )
-            else:
-                keyword_results = similarity_search_with_score_by_embedding(
-                    db,
-                    query_embedding,
-                    k=safe_keyword_fetch_k,
-                    where_document={"$contains": keyword},
-                )
+            keyword_results = _filtered_keyword_search(
+                db,
+                query_embedding,
+                keyword,
+                safe_keyword_fetch_k,
+                metadata_filter,
+            )
         except Exception:
             logger.warning("关键词 %r 检索失败,跳过", keyword, exc_info=True)
             continue
-        _merge_candidates(candidates, keyword_results)
+        _merge_candidates(candidates, keyword_results, source="keyword")
 
     ranked = _rank_candidates(
         candidates.values(),
@@ -722,12 +713,45 @@ def _role_cues(role: str) -> tuple[str, ...]:
 def _merge_candidates(
     candidates: dict[str, tuple[Document, float | None]],
     docs_and_scores: list[tuple[Document, float]],
+    *,
+    source: str,
 ) -> None:
     for doc, distance in docs_and_scores:
+        _add_retrieval_source(doc, source)
         key = document_key(doc)
         current = candidates.get(key)
-        if current is None or (distance is not None and (current[1] is None or distance < current[1])):
+        if current is None:
             candidates[key] = (doc, distance)
+            continue
+
+        current_doc, current_distance = current
+        merged_sources = _merge_retrieval_sources(current_doc, doc)
+        if distance is not None and (current_distance is None or distance < current_distance):
+            doc.metadata = dict(doc.metadata or {})
+            doc.metadata["retrieval_sources"] = merged_sources
+            candidates[key] = (doc, distance)
+        else:
+            current_doc.metadata = dict(current_doc.metadata or {})
+            current_doc.metadata["retrieval_sources"] = merged_sources
+
+
+def _add_retrieval_source(doc: Document, source: str) -> None:
+    metadata = dict(doc.metadata or {})
+    sources = metadata_list(metadata, "retrieval_sources")
+    if source and source not in sources:
+        sources.append(source)
+    metadata["retrieval_sources"] = sources
+    doc.metadata = metadata
+
+
+def _merge_retrieval_sources(*docs: Document) -> list[str]:
+    ordered_sources = ("dense", "keyword", "volume")
+    found = {
+        source
+        for doc in docs
+        for source in metadata_list(doc.metadata or {}, "retrieval_sources")
+    }
+    return [source for source in ordered_sources if source in found]
 
 
 def _expand_with_adjacent_chunks(
@@ -955,12 +979,7 @@ def _target_volume_filter(query_plan: QueryPlan, base_filter: dict | None) -> di
     if target_index is None:
         return None
 
-    allowed_indices = [target_index]
-    for offset in (1, 2):
-        if target_index - offset > 0:
-            allowed_indices.append(target_index - offset)
-
-    volume_clause = _or_filter([{"volume_index": index} for index in allowed_indices])
+    volume_clause = {"volume_index": target_index}
     if not base_filter:
         return volume_clause
     return _and_filter([base_filter, volume_clause])
@@ -991,16 +1010,10 @@ def _filtered_keyword_search(
     k: int,
     metadata_filter: dict,
 ) -> list[tuple[Document, float]]:
-    docs = similarity_search_by_embedding(
+    return similarity_search_with_score_by_embedding(
         db,
         query_embedding,
-        k=max(k * 4, k),
-        filter=metadata_filter,
+        k=k,
+        filter=metadata_filter or None,
+        where_document={"$contains": keyword},
     )
-    matches = []
-    for doc in docs:
-        if keyword and keyword in doc.page_content:
-            matches.append((doc, None))
-            if len(matches) >= k:
-                break
-    return matches

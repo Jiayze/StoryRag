@@ -1660,11 +1660,20 @@ def _evidence_source_label(option: dict[str, Any]) -> str:
     chunk_index = str(option.get("chunk_index") or "?").strip()
     score = option.get("score")
     score_text = f"{float(score):.3f}" if isinstance(score, (int, float)) else "?"
+    source_labels = {
+        "dense": "向量",
+        "keyword": "关键词",
+        "volume": "分卷",
+    }
+    raw_sources = {str(value).strip() for value in option.get("retrieval_sources", []) or [] if str(value).strip()}
+    retrieval_sources = [value for value in source_labels if value in raw_sources]
+    retrieval_text = " + ".join(source_labels[value] for value in retrieval_sources)
+    source_tag = f" / 召回方式：{retrieval_text}" if retrieval_text else ""
     if option.get("context_merge_reason") == "continuous_retrieval_chunks":
         prefix = "[Merged]"
     else:
         prefix = "[Expanded]" if option.get("has_expanded_context") else ("[Neighbor]" if option.get("is_context_expansion") else "[Primary]")
-    return f"{prefix} {source} / {chapter} / chunk {chunk_index} / score {score_text} / {role}"
+    return f"{prefix} {source} / {chapter} / chunk {chunk_index} / score {score_text} / {role}{source_tag}"
 
 
 def _evidence_detail_text(option: dict[str, Any], *, by_id: dict[str, dict] | None = None) -> str:

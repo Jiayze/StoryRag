@@ -36,6 +36,7 @@ def build_followup_context_options(chunks: list[RankedChunk]) -> list[dict[str, 
                 "page_content": payload_text,
                 "original_page_content": chunk.document.page_content,
                 "metadata": metadata,
+                "retrieval_sources": metadata_list(metadata, "retrieval_sources"),
                 "score": float(chunk.score),
                 "distance": _coerce_float(chunk.distance),
                 "dense_score": float(chunk.dense_score),
@@ -138,6 +139,7 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
     persons: list[str] = []
     events: list[str] = []
     reasons: list[str] = []
+    retrieval_sources: set[str] = set()
 
     for item in items:
         item_metadata = restore_runtime_metadata(dict(item["metadata"] or {}))
@@ -157,6 +159,8 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
         reason = str(item_metadata.get("expansion_reason") or "").strip()
         if reason and reason not in reasons:
             reasons.append(reason)
+        for source in metadata_list(item_metadata, "retrieval_sources"):
+            retrieval_sources.add(source)
 
     label_index = str(start) if start == end else f"{start}-{end}"
     metadata["chunk_index"] = label_index
@@ -172,6 +176,10 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
         metadata["persons"] = persons[:12]
     if events:
         metadata["events"] = events[:10]
+    if retrieval_sources:
+        metadata["retrieval_sources"] = [
+            source for source in ("dense", "keyword", "volume") if source in retrieval_sources
+        ]
     if chunk_ids:
         metadata["chunk_id"] = f"{chunk_ids[0]}..{chunk_ids[-1]}" if len(chunk_ids) > 1 else chunk_ids[0]
 

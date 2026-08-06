@@ -55,6 +55,7 @@ def format_debug_table(chunks: list[RankedChunk]) -> list[dict[str, object]]:
                 "placeholder_penalty": metadata.get("placeholder_penalty"),
                 "character_list_bonus": metadata.get("character_list_bonus"),
                 "distance": None if item.distance is None else round(item.distance, 4),
+                "retrieval_sources": ", ".join(metadata_list(metadata, "retrieval_sources")),
                 "hit_keywords": ", ".join(metadata_list(metadata, "hit_keywords")),
                 "persons": ", ".join(metadata_list(metadata, "persons")[:4]),
                 "relation_persons": ", ".join(metadata_list(metadata, "relation_persons")[:4]),

@@ -27,6 +27,7 @@ LIST_LIKE_METADATA_KEYS = (
     "important_relationships",
     "source_chunk_ids",
     "role_relation_types",
+    "retrieval_sources",
 )
 
 
