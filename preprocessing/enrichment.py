@@ -7,12 +7,13 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from openai import OpenAI
 
 from env_loader import load_project_env
-from core import get_logger
+from core import OperationCancelled, get_logger, raise_if_cancelled
 from llm.client import DEEPSEEK_MODEL, deepseek_request_timeout, normalize_deepseek_model
 from core.config import (
     DEEPSEEK_CHAPTER_CHAR_LIMIT,
@@ -21,6 +22,7 @@ from core.config import (
     DEEPSEEK_ROLE_INDEX_CHAR_LIMIT,
     PREPROCESS_CACHE_DIR,
     PREPROCESS_MAX_RETRIES,
+    preprocess_fallback_enabled,
 )
 
 
@@ -47,6 +49,7 @@ class LLMEnrichment:
     metadata: dict[str, list[str]] = field(default_factory=dict)
     relations: list[dict[str, Any]] = field(default_factory=list)
     used_llm: bool = False
+    degraded: bool = False
 
 
 @dataclass(slots=True)
@@ -58,6 +61,7 @@ class RoleIndexEnrichment:
     important_relationships: list[str] = field(default_factory=list)
     keywords: list[str] = field(default_factory=list)
     used_llm: bool = False
+    degraded: bool = False
 
 
 class DeepSeekEnricher:
@@ -68,11 +72,15 @@ class DeepSeekEnricher:
         model: str = DEEPSEEK_PREPROCESS_MODEL,
         cache_dir: Path = PREPROCESS_CACHE_DIR,
         max_retries: int = PREPROCESS_MAX_RETRIES,
+        allow_fallback: bool | None = None,
+        cancel_event: Event | None = None,
     ) -> None:
         self.enabled = DEEPSEEK_PREPROCESS_ENABLED if enabled is None else enabled
         self.model = normalize_deepseek_model(model)
         self.cache_dir = cache_dir
         self.max_retries = max(1, int(max_retries))
+        self.allow_fallback = preprocess_fallback_enabled() if allow_fallback is None else bool(allow_fallback)
+        self.cancel_event = cancel_event
         self._client: OpenAI | None = None
         self._request_count = 0
         self._cache_hit_count = 0
@@ -93,7 +101,7 @@ class DeepSeekEnricher:
         fallback_metadata: dict[str, list[str]],
     ) -> LLMEnrichment:
         if not self.is_available():
-            return LLMEnrichment()
+            return LLMEnrichment(degraded=bool(self.enabled and self.allow_fallback))
         prompt_payload = {
             "scope": "chapter",
             "title": title,
@@ -113,7 +121,7 @@ class DeepSeekEnricher:
         fallback_metadata: dict[str, list[str]],
     ) -> LLMEnrichment:
         if not self.is_available():
-            return LLMEnrichment()
+            return LLMEnrichment(degraded=bool(self.enabled and self.allow_fallback))
         prompt_payload = {
             "scope": "chunk",
             "chapter_title": chapter_title,
@@ -134,7 +142,7 @@ class DeepSeekEnricher:
         fallback_keywords: list[str],
     ) -> RoleIndexEnrichment:
         if not self.is_available():
-            return RoleIndexEnrichment()
+            return RoleIndexEnrichment(degraded=bool(self.enabled and self.allow_fallback))
         prompt_payload = {
             "scope": "role_index",
             "title": title,
@@ -147,6 +155,7 @@ class DeepSeekEnricher:
         return self._request_role_index(prompt_payload)
 
     def _request_enrichment(self, payload: dict[str, Any]) -> LLMEnrichment:
+        raise_if_cancelled(self.cancel_event)
         cache_path = self._cache_path(payload)
         cached = _load_cached_enrichment(cache_path)
         if cached is not None:
@@ -161,7 +170,7 @@ class DeepSeekEnricher:
         scope = str(payload.get("scope", "unknown"))
         logger.info("DeepSeek enrichment request #%d started for scope=%s.", request_no, scope)
         parsed = self._chat_json_with_retry(system_prompt=_system_prompt(), payload=payload, scope=scope)
-        enrichment = _normalize_enrichment(parsed) if parsed is not None else LLMEnrichment()
+        enrichment = _normalize_enrichment(parsed) if parsed is not None else LLMEnrichment(degraded=True)
 
         if enrichment.used_llm:
             _write_cached_enrichment(cache_path, enrichment)
@@ -181,9 +190,10 @@ class DeepSeekEnricher:
     def _chat_json_with_retry(
         self, *, system_prompt: str, payload: dict[str, Any], scope: str
     ) -> dict[str, Any] | None:
-        """退避重试调用 DeepSeek 并返回解析后的 JSON 对象;耗尽重试后返回 None(由调用方降级)。"""
+        """Call DeepSeek with retry; return None only when explicit fallback is enabled."""
         last_exc: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
+            raise_if_cancelled(self.cancel_event)
             try:
                 response = self._client_instance().chat.completions.create(
                     model=self.model,
@@ -199,21 +209,41 @@ class DeepSeekEnricher:
                 if not isinstance(parsed, dict):
                     raise ValueError(f"expected JSON object, got {type(parsed).__name__}")
                 return parsed
-            except Exception as exc:  # noqa: BLE001 — 网络/解析任意异常都重试
+            except OperationCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 — 统一处理网络、API 与解析异常
                 last_exc = exc
+                status_code = _status_code(exc)
+                if _is_non_retryable_api_error(exc):
+                    message = (
+                        f"DeepSeek {scope} enrichment cannot continue"
+                        f" (status={status_code or 'unknown'}): {exc}"
+                    )
+                    if self.allow_fallback:
+                        logger.error("%s; using explicitly allowed local fallback.", message)
+                        return None
+                    logger.error("%s; aborting knowledge-base build.", message)
+                    raise RuntimeError(message) from exc
                 if attempt < self.max_retries:
                     sleep_s = _BACKOFF_BASE * (2 ** (attempt - 1))
                     logger.warning(
                         "DeepSeek %s enrichment failed (attempt %d/%d): %s; retrying in %.1fs.",
                         scope, attempt, self.max_retries, exc, sleep_s,
                     )
-                    time.sleep(sleep_s)
+                    if self.cancel_event is not None:
+                        if self.cancel_event.wait(sleep_s):
+                            raise_if_cancelled(self.cancel_event)
+                    else:
+                        time.sleep(sleep_s)
                 else:
-                    logger.error(
-                        "DeepSeek %s enrichment failed after %d attempts, degrading to fallback: %s",
-                        scope, self.max_retries, exc,
-                    )
-        return None
+                    message = f"DeepSeek {scope} enrichment failed after {self.max_retries} attempts: {exc}"
+                    if self.allow_fallback:
+                        logger.error("%s; using explicitly allowed local fallback.", message)
+                        return None
+                    logger.error("%s; aborting knowledge-base build.", message)
+                    raise RuntimeError(message) from exc
+        assert last_exc is not None
+        raise last_exc
 
     def _cache_path(self, payload: dict[str, Any]) -> Path:
         serialized = json.dumps(
@@ -228,6 +258,7 @@ class DeepSeekEnricher:
         return self.cache_dir / f"{digest}.json"
 
     def _request_role_index(self, payload: dict[str, Any]) -> RoleIndexEnrichment:
+        raise_if_cancelled(self.cancel_event)
         cache_path = self._cache_path(payload)
         cached = _load_cached_role_index_enrichment(cache_path)
         if cached is not None:
@@ -243,9 +274,7 @@ class DeepSeekEnricher:
         parsed = self._chat_json_with_retry(
             system_prompt=_role_index_system_prompt(), payload=payload, scope="role_index"
         )
-        enrichment = (
-            _normalize_role_index_enrichment(parsed) if parsed is not None else RoleIndexEnrichment()
-        )
+        enrichment = _normalize_role_index_enrichment(parsed) if parsed is not None else RoleIndexEnrichment(degraded=True)
 
         if enrichment.used_llm:
             _write_cached_role_index_enrichment(cache_path, enrichment)
@@ -267,11 +296,44 @@ class DeepSeekEnricher:
         )
 
 
-def build_enricher(enabled: bool | None = None, *, model: str | None = None) -> DeepSeekEnricher | None:
-    enricher = DeepSeekEnricher(enabled=enabled, model=model or DEEPSEEK_PREPROCESS_MODEL)
-    if not enricher.is_available():
+def build_enricher(
+    enabled: bool | None = None,
+    *,
+    model: str | None = None,
+    allow_fallback: bool | None = None,
+    cancel_event: Event | None = None,
+) -> DeepSeekEnricher | None:
+    enricher = DeepSeekEnricher(
+        enabled=enabled,
+        model=model or DEEPSEEK_PREPROCESS_MODEL,
+        allow_fallback=allow_fallback,
+        cancel_event=cancel_event,
+    )
+    if not enricher.enabled:
         return None
+    if not DEEPSEEK_API_KEY:
+        message = "DeepSeek preprocessing is enabled, but DEEPSEEK_API_KEY is missing."
+        if enricher.allow_fallback:
+            logger.error("%s Using explicitly allowed local fallback.", message)
+            return enricher
+        raise RuntimeError(f"{message} Knowledge-base build aborted before preprocessing.")
     return enricher
+
+
+def _status_code(exc: Exception) -> int | None:
+    value = getattr(exc, "status_code", None)
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_non_retryable_api_error(exc: Exception) -> bool:
+    status_code = _status_code(exc)
+    if status_code is not None:
+        return 400 <= status_code < 500 and status_code not in {408, 409, 429}
+    message = str(exc).lower()
+    return "insufficient balance" in message or "error code: 402" in message
 
 
 def merge_keywords(*lists: list[str], limit: int) -> list[str]:

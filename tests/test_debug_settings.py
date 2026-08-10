@@ -38,9 +38,11 @@ def test_format_debug_table_omits_preview() -> None:
 def test_debug_panel_setting_defaults_to_hidden(monkeypatch) -> None:
     monkeypatch.delenv("STORYRAG_SHOW_DEBUG_PANEL", raising=False)
     monkeypatch.delenv("RAG_TOP_K", raising=False)
+    monkeypatch.delenv("RAG_PREPROCESS_ALLOW_FALLBACK", raising=False)
 
     assert app_services.load_runtime_settings()["STORYRAG_SHOW_DEBUG_PANEL"] == "0"
     assert app_services.load_runtime_settings()["RAG_TOP_K"] == "3"
+    assert app_services.load_runtime_settings()["RAG_PREPROCESS_ALLOW_FALLBACK"] == "false"
 
 
 def test_top_k_setting_is_validated_and_applied(tmp_path, monkeypatch) -> None:
@@ -92,6 +94,16 @@ def test_save_runtime_settings_persists_query_preprocess_switch(tmp_path, monkey
     assert "RAG_QUERY_PREPROCESS_USE_DEEPSEEK=false" in persisted
     assert "RAG_CONTEXT_EXPANSION_USE_DEEPSEEK" not in persisted
     assert DeepSeekQueryEnricher().enabled is False
+
+
+def test_save_runtime_settings_persists_preprocess_fallback_switch(tmp_path, monkeypatch) -> None:
+    env_path = tmp_path / ".env"
+    monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
+
+    app_services.save_runtime_settings({"RAG_PREPROCESS_ALLOW_FALLBACK": "true"})
+
+    assert "RAG_PREPROCESS_ALLOW_FALLBACK=true" in env_path.read_text(encoding="utf-8")
+    assert app_services.load_runtime_settings()["RAG_PREPROCESS_ALLOW_FALLBACK"] == "true"
 
 
 def test_load_chat_model_options_uses_configured_model_without_api_key(monkeypatch) -> None:

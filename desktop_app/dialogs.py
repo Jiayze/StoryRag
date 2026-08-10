@@ -274,6 +274,10 @@ class SettingsDialog(QDialog):
         self.query_preprocess_checkbox.setChecked(
             str(settings.get("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")).strip().lower() == "true"
         )
+        self.build_fallback_checkbox = QCheckBox("允许建库增强失败时使用本地结果继续")
+        self.build_fallback_checkbox.setChecked(
+            str(settings.get("RAG_PREPROCESS_ALLOW_FALLBACK", "false")).strip().lower() == "true"
+        )
         self.show_debug_checkbox = QCheckBox("显示调试面板")
         self.show_debug_checkbox.setChecked(str(settings.get("STORYRAG_SHOW_DEBUG_PANEL", "0")).strip() == "1")
 
@@ -316,6 +320,18 @@ class SettingsDialog(QDialog):
         query_tip.setWordWrap(True)
         enhancement_layout.addWidget(query_tip)
         form.addRow("回答质量增强", enhancement_box)
+        build_fallback_box = QWidget()
+        build_fallback_layout = QVBoxLayout(build_fallback_box)
+        build_fallback_layout.setContentsMargins(0, 0, 0, 0)
+        build_fallback_layout.setSpacing(4)
+        build_fallback_layout.addWidget(self.build_fallback_checkbox)
+        build_fallback_tip = QLabel(
+            "默认关闭：余额不足、鉴权失败或重试耗尽会终止建库并保留旧结果。开启后会继续建库，并标记发生降级的内容。"
+        )
+        build_fallback_tip.setProperty("muted", True)
+        build_fallback_tip.setWordWrap(True)
+        build_fallback_layout.addWidget(build_fallback_tip)
+        form.addRow("建库失败策略", build_fallback_box)
         form.addRow("高级", self.show_debug_checkbox)
 
         root.addLayout(form, 1)
@@ -328,6 +344,7 @@ class SettingsDialog(QDialog):
     def settings(self) -> dict[str, str]:
         values = {key: field.text().strip() for key, field in self.inputs.items()}
         values["RAG_QUERY_PREPROCESS_USE_DEEPSEEK"] = "true" if self.query_preprocess_checkbox.isChecked() else "false"
+        values["RAG_PREPROCESS_ALLOW_FALLBACK"] = "true" if self.build_fallback_checkbox.isChecked() else "false"
         values["STORYRAG_SHOW_DEBUG_PANEL"] = "1" if self.show_debug_checkbox.isChecked() else "0"
         return values
 

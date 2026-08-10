@@ -119,6 +119,13 @@ DEEPSEEK_PREPROCESS_ENABLED = env_bool("RAG_PREPROCESS_USE_DEEPSEEK", "true")
 DEEPSEEK_CHAPTER_CHAR_LIMIT = env_int("RAG_PREPROCESS_CHAPTER_LLM_CHAR_LIMIT", 5000)
 DEEPSEEK_CHUNK_CHAR_LIMIT = env_int("RAG_PREPROCESS_CHUNK_LLM_CHAR_LIMIT", 2200)
 DEEPSEEK_ROLE_INDEX_CHAR_LIMIT = env_int("RAG_PREPROCESS_ROLE_INDEX_LLM_CHAR_LIMIT", 6000)
+
+
+def preprocess_fallback_enabled() -> bool:
+    """Read dynamically so a saved desktop setting affects the next build."""
+    return env_bool("RAG_PREPROCESS_ALLOW_FALLBACK", "false")
+
+
 def query_enrichment_enabled() -> bool:
     """Read dynamically so a saved desktop setting affects the next question."""
     return env_bool("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")

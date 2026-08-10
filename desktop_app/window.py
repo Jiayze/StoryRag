@@ -6,7 +6,7 @@ import traceback
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -66,6 +66,7 @@ logger = get_logger(__name__)
 
 DEBUG_PANEL_SETTING = "STORYRAG_SHOW_DEBUG_PANEL"
 QUERY_PREPROCESS_SETTING = "RAG_QUERY_PREPROCESS_USE_DEEPSEEK"
+BUILD_FALLBACK_SETTING = "RAG_PREPROCESS_ALLOW_FALLBACK"
 MAX_LOG_LINES = 3000
 
 
@@ -112,6 +113,7 @@ class StoryRagWindow(QMainWindow):
         self.settings_inputs: dict[str, QLineEdit] = {}
         self.show_debug_checkbox: QCheckBox | None = None
         self.query_preprocess_checkbox: QCheckBox | None = None
+        self.build_fallback_checkbox: QCheckBox | None = None
         self.save_settings_button: QPushButton | None = None
         self.refresh_models_button: QPushButton | None = None
         self.model_options: list[dict[str, str]] = []
@@ -120,6 +122,7 @@ class StoryRagWindow(QMainWindow):
         self.log_dialog: LogViewerDialog | None = None
         self.build_progress_dialog: BuildProgressDialog | None = None
         self.build_progress_worker: FunctionWorker | None = None
+        self._close_after_workers = False
         self._log_emitter = _QtLogEmitter(self)
         self._log_emitter.lineReceived.connect(self._record_log_line)
         self._log_handler = _QtLogHandler(self._log_emitter)
@@ -398,11 +401,24 @@ class StoryRagWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self.active_workers:
-            QMessageBox.warning(
+            if self._close_after_workers:
+                event.ignore()
+                return
+            reply = QMessageBox.question(
                 self,
                 "后台任务仍在运行",
-                "正在建库、重建或生成回答，请等待当前任务完成后再关闭窗口。",
+                "后台任务仍在运行。是否安全取消可取消的建库任务，并在其余请求结束后退出？\n\n"
+                "已经成功的增强缓存和旧知识库结果会保留。",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
             )
+            if reply == QMessageBox.Yes:
+                self._close_after_workers = True
+                cancelled_count = sum(1 for worker in self.active_workers if worker.cancel())
+                logger.info("Window close requested; cancellation sent to %d workers.", cancelled_count)
+                self._set_busy_state(True, "正在安全取消后台任务")
+                if self.build_progress_worker is not None:
+                    self._handle_build_progress(0, "正在安全取消后台任务")
             event.ignore()
             return
         logging.getLogger("storyrag").removeHandler(self._log_handler)
@@ -523,6 +539,22 @@ class StoryRagWindow(QMainWindow):
         query_tip.setWordWrap(True)
         enhancement_layout.addWidget(query_tip)
         form.addRow("回答质量增强", enhancement_box)
+        self.build_fallback_checkbox = QCheckBox("允许建库增强失败时使用本地结果继续")
+        self.build_fallback_checkbox.setChecked(
+            str(settings.get(BUILD_FALLBACK_SETTING, "false")).strip().lower() == "true"
+        )
+        build_fallback_box = QWidget()
+        build_fallback_layout = QVBoxLayout(build_fallback_box)
+        build_fallback_layout.setContentsMargins(0, 0, 0, 0)
+        build_fallback_layout.setSpacing(4)
+        build_fallback_layout.addWidget(self.build_fallback_checkbox)
+        build_fallback_tip = QLabel(
+            "默认关闭：余额不足、鉴权失败或重试耗尽会终止建库并保留旧结果。开启后会继续建库，并标记发生降级的内容。"
+        )
+        build_fallback_tip.setProperty("muted", True)
+        build_fallback_tip.setWordWrap(True)
+        build_fallback_layout.addWidget(build_fallback_tip)
+        form.addRow("建库失败策略", build_fallback_box)
         form.addRow("高级", self.show_debug_checkbox)
         layout.addLayout(form, 1)
 
@@ -574,6 +606,9 @@ class StoryRagWindow(QMainWindow):
         )
         settings[QUERY_PREPROCESS_SETTING] = (
             "true" if self.query_preprocess_checkbox is not None and self.query_preprocess_checkbox.isChecked() else "false"
+        )
+        settings[BUILD_FALLBACK_SETTING] = (
+            "true" if self.build_fallback_checkbox is not None and self.build_fallback_checkbox.isChecked() else "false"
         )
         try:
             save_runtime_settings(settings)
@@ -694,6 +729,7 @@ class StoryRagWindow(QMainWindow):
             progress_title="导入并构建知识库",
             success_handler=partial(self._handle_import_success, corpus_name),
             error_title="导入失败",
+            cancellable=True,
         )
 
     def rebuild_corpus(self) -> None:
@@ -719,6 +755,7 @@ class StoryRagWindow(QMainWindow):
             progress_title="重建知识库",
             success_handler=partial(self._handle_rebuild_success, corpus_name),
             error_title="重建失败",
+            cancellable=True,
         )
 
     def incremental_update(self) -> None:
@@ -775,6 +812,7 @@ class StoryRagWindow(QMainWindow):
             progress_title="增量更新知识库",
             success_handler=partial(self._handle_incremental_success, corpus_name),
             error_title="增量更新失败",
+            cancellable=True,
         )
 
     def manage_aliases(self) -> None:
@@ -1017,13 +1055,14 @@ class StoryRagWindow(QMainWindow):
         success_handler,
         error_title: str,
         progress_title: str | None = None,
+        cancellable: bool = False,
         **kwargs,
     ) -> None:
         if self.busy:
             return
         self.busy = True
         self._set_busy_state(True, busy_text)
-        worker = FunctionWorker(fn, *args, **kwargs)
+        worker = FunctionWorker(fn, *args, cancellable=cancellable, **kwargs)
         if progress_title:
             worker.kwargs["progress_callback"] = (
                 lambda percent, message="", _worker=worker: _worker._emit("progress", int(percent), str(message))
@@ -1034,6 +1073,7 @@ class StoryRagWindow(QMainWindow):
         self.active_workers.append(worker)
         worker.signals.result.connect(partial(self._handle_worker_success, success_handler))
         worker.signals.error.connect(partial(self._handle_worker_error, error_title))
+        worker.signals.cancelled.connect(self._handle_worker_cancelled)
         worker.signals.finished.connect(partial(self._handle_worker_finished, worker))
         self.thread_pool.start(worker)
 
@@ -1061,12 +1101,21 @@ class StoryRagWindow(QMainWindow):
             self._finish_build_progress(False, traceback_text.splitlines()[-1] if traceback_text else "处理失败")
         QMessageBox.critical(self, title, traceback_text.splitlines()[-1] if traceback_text else "未知错误")
 
+    def _handle_worker_cancelled(self, message: str) -> None:
+        logger.info("Desktop worker cancelled: %s", message)
+        self._set_busy_state(False, "已取消")
+        self._append_log(message or "后台任务已安全取消。")
+        if self.build_progress_worker is not None:
+            self._finish_build_progress(False, "任务已取消，旧知识库结果已保留")
+
     def _handle_worker_finished(self, worker: FunctionWorker) -> None:
         if worker in self.active_workers:
             self.active_workers.remove(worker)
         if self.build_progress_worker is worker:
             self.build_progress_worker = None
         logger.info(f"Desktop worker finished. active_workers={len(self.active_workers)}")
+        if self._close_after_workers and not self.active_workers:
+            QTimer.singleShot(0, self.close)
 
     def _show_build_progress(self, title: str, status: str) -> None:
         if self.build_progress_dialog is None:

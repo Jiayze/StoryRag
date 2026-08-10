@@ -5,13 +5,14 @@ import os
 import shutil
 import time
 from pathlib import Path
+from threading import Event
 from typing import Any, Callable
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from env_loader import load_project_env
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from core.config import DOC_DIR
 from preprocessing import (
     ChunkArtifact,
@@ -78,6 +79,7 @@ def build_vector_db_from_files(
     llm_model: str | None = None,
     incremental: bool = False,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[Chroma, list[Document]]:
     if not file_paths:
         raise ValueError("No .txt files were provided for indexing.")
@@ -93,6 +95,7 @@ def build_vector_db_from_files(
         progress_callback=progress_callback,
         progress_start=5,
         progress_end=82,
+        cancel_event=cancel_event,
     )
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the provided files.")
@@ -104,9 +107,9 @@ def build_vector_db_from_files(
     documents = [artifact_to_document(chunk) for chunk in result.chunks]
     _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
     if incremental:
-        vector_db = upsert_documents(documents, db_path=db_path)
+        vector_db = upsert_documents(documents, db_path=db_path, cancel_event=cancel_event)
     else:
-        vector_db = rebuild_vector_db(documents, db_path=db_path)
+        vector_db = rebuild_vector_db(documents, db_path=db_path, cancel_event=cancel_event)
     _emit_progress(progress_callback, 100, "向量库构建完成")
     return vector_db, documents
 
@@ -119,6 +122,7 @@ def build_corpus_vector_db(
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[Chroma, list[Document]]:
     target_files = file_paths or get_corpus_txt_files(corpus_name, DOC_DIR)
     if not target_files:
@@ -135,21 +139,28 @@ def build_corpus_vector_db(
         progress_callback=progress_callback,
         progress_start=5,
         progress_end=82,
+        cancel_event=cancel_event,
     )
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the provided files.")
 
-    ensure_processed_dir(PROCESSED_DIR)
-    _emit_progress(progress_callback, 84, "正在保存预处理结果")
-    persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
-
     documents = [artifact_to_document(chunk) for chunk in result.chunks]
-    _emit_progress(progress_callback, 88, "正在加载向量库")
-    vector_db = _load_or_create_vector_db(Path(db_path))
-    _emit_progress(progress_callback, 91, f"正在清理“{corpus_name}”的旧向量")
-    _delete_existing_corpus_documents(vector_db, corpus_name)
-    _emit_progress(progress_callback, 94, f"正在写入向量库：{len(documents)} 个 chunks")
+    _emit_progress(progress_callback, 84, "正在加载向量库")
+    raise_if_cancelled(cancel_event)
+    vector_db = _load_or_create_vector_db(Path(db_path), cancel_event=cancel_event)
+    existing_ids = set(_existing_corpus_document_ids(vector_db, corpus_name))
+    new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
+    _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
+    raise_if_cancelled(cancel_event)
     _add_documents(vector_db, documents)
+    stale_ids = sorted(existing_ids - new_ids)
+    if stale_ids:
+        _emit_progress(progress_callback, 94, f"正在清理旧 chunks：{len(stale_ids)} 条")
+        logger.info("Removing %d stale chunks for corpus '%s'.", len(stale_ids), corpus_name)
+        vector_db.delete(ids=stale_ids)
+    ensure_processed_dir(PROCESSED_DIR)
+    _emit_progress(progress_callback, 97, "正在保存预处理结果")
+    persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
     _emit_progress(progress_callback, 100, "向量库构建完成")
     return vector_db, documents
 
@@ -162,6 +173,7 @@ def update_corpus_vector_db_incremental(
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[Chroma, list[Document], dict[str, Any]]:
     if not file_paths:
         raise ValueError("No .txt files were provided for incremental indexing.")
@@ -185,7 +197,7 @@ def update_corpus_vector_db_incremental(
         else:
             changed_paths.append(path)
 
-    vector_db = _load_or_create_vector_db(Path(db_path))
+    vector_db = _load_or_create_vector_db(Path(db_path), cancel_event=cancel_event)
     if not changed_paths:
         _emit_progress(progress_callback, 100, "没有文件变化，增量更新完成")
         return vector_db, [], {
@@ -204,6 +216,7 @@ def update_corpus_vector_db_incremental(
         progress_callback=progress_callback,
         progress_start=12,
         progress_end=78,
+        cancel_event=cancel_event,
     )
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the selected files.")
@@ -218,10 +231,6 @@ def update_corpus_vector_db_incremental(
     replaced_doc_ids = {document.doc_id for document in existing_replaced_docs}
     ids_to_delete = _chunk_ids_for_docs(existing, replaced_doc_ids) if existing else []
     ids_to_delete.extend(_role_index_chunk_ids(existing) if existing else [])
-    if ids_to_delete:
-        logger.info(f"Incremental update removes {len(ids_to_delete)} stale chunks before upsert.")
-        _emit_progress(progress_callback, 82, f"正在删除旧 chunks：{len(ids_to_delete)} 条")
-        vector_db.delete(ids=sorted(set(ids_to_delete)))
 
     _emit_progress(progress_callback, 86, "正在合并增量预处理结果")
     merged_result = _merge_corpus_results(
@@ -232,18 +241,23 @@ def update_corpus_vector_db_incremental(
         changed_doc_ids=changed_doc_ids,
     )
     merged_result = _rebuild_corpus_role_index_from_existing(corpus_name, merged_result)
-    ensure_processed_dir(PROCESSED_DIR)
-    _emit_progress(progress_callback, 90, "正在保存增量结果")
-    persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
-
-    new_doc_ids = changed_doc_ids | _role_index_doc_ids(merged_result)
     documents = [
         artifact_to_document(chunk)
         for chunk in merged_result.chunks
         if chunk.doc_id in changed_doc_ids or chunk.metadata.get("is_synthetic_role_index")
     ]
-    _emit_progress(progress_callback, 94, f"正在写入向量库：{len(documents)} 个 chunks")
+    new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
+    _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
+    raise_if_cancelled(cancel_event)
     _add_documents(vector_db, documents)
+    stale_ids = sorted(set(ids_to_delete) - new_ids)
+    if stale_ids:
+        logger.info("Incremental update removes %d stale chunks after successful upsert.", len(stale_ids))
+        _emit_progress(progress_callback, 94, f"正在删除旧 chunks：{len(stale_ids)} 条")
+        vector_db.delete(ids=stale_ids)
+    ensure_processed_dir(PROCESSED_DIR)
+    _emit_progress(progress_callback, 97, "正在保存增量结果")
+    persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
     added_files = sum(1 for document in result.documents if document.doc_id not in replaced_doc_ids)
     updated_files = len(result.documents) - added_files
     _emit_progress(progress_callback, 100, "增量更新完成")
@@ -264,6 +278,7 @@ def rebuild_existing_corpus(
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[Chroma, list[Document]]:
     target_files = get_corpus_txt_files(corpus_name, DOC_DIR)
     if not target_files:
@@ -275,6 +290,7 @@ def rebuild_existing_corpus(
         llm_model=llm_model,
         db_path=db_path,
         progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
 
 
@@ -495,7 +511,12 @@ def artifact_to_document(chunk) -> Document:
     return Document(page_content=text, metadata=_sanitize_metadata_for_chroma(metadata), id=chunk_id)
 
 
-def rebuild_vector_db(documents: list[Document], db_path: str = CHROMA_DB_DIR) -> Chroma:
+def rebuild_vector_db(
+    documents: list[Document],
+    db_path: str = CHROMA_DB_DIR,
+    *,
+    cancel_event: Event | None = None,
+) -> Chroma:
     if not documents:
         raise ValueError("Cannot rebuild Chroma DB with empty documents.")
 
@@ -504,7 +525,7 @@ def rebuild_vector_db(documents: list[Document], db_path: str = CHROMA_DB_DIR) -
     backup_path = persist_path.with_name(f"{persist_path.name}_bak")
 
     if os.name == "nt":
-        return _rebuild_vector_db_in_place(documents, persist_path)
+        return _rebuild_vector_db_in_place(documents, persist_path, cancel_event=cancel_event)
 
     if temp_path.exists():
         shutil.rmtree(temp_path)
@@ -512,7 +533,7 @@ def rebuild_vector_db(documents: list[Document], db_path: str = CHROMA_DB_DIR) -
         shutil.rmtree(backup_path)
 
     logger.info("Initializing embedding model and writing documents to temporary Chroma DB.")
-    embeddings_model = get_embedding_model()
+    embeddings_model = get_embedding_model(cancel_event=cancel_event)
     vector_db = Chroma.from_documents(
         documents=documents,
         embedding=embeddings_model,
@@ -563,21 +584,26 @@ def rebuild_vector_db(documents: list[Document], db_path: str = CHROMA_DB_DIR) -
     return load_vector_db(str(persist_path))
 
 
-def upsert_documents(documents: list[Document], db_path: str = CHROMA_DB_DIR) -> Chroma:
+def upsert_documents(
+    documents: list[Document],
+    db_path: str = CHROMA_DB_DIR,
+    *,
+    cancel_event: Event | None = None,
+) -> Chroma:
     if not documents:
         raise ValueError("Cannot upsert empty documents.")
     persist_path = Path(db_path)
-    vector_db = _load_or_create_vector_db(persist_path)
+    vector_db = _load_or_create_vector_db(persist_path, cancel_event=cancel_event)
     _add_documents(vector_db, documents)
     return vector_db
 
 
-def _load_or_create_vector_db(persist_path: Path) -> Chroma:
+def _load_or_create_vector_db(persist_path: Path, *, cancel_event: Event | None = None) -> Chroma:
     if persist_path.exists():
-        return load_vector_db(str(persist_path))
+        return load_vector_db(str(persist_path), cancel_event=cancel_event)
 
     persist_path.mkdir(parents=True, exist_ok=True)
-    embeddings_model = get_embedding_model()
+    embeddings_model = get_embedding_model(cancel_event=cancel_event)
     return Chroma(
         collection_name=CHROMA_COLLECTION_NAME,
         persist_directory=str(persist_path),
@@ -588,14 +614,19 @@ def _load_or_create_vector_db(persist_path: Path) -> Chroma:
 
 
 def _delete_existing_corpus_documents(vector_db: Chroma, corpus_name: str) -> None:
-    try:
-        existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
-    except Exception:
-        return
-    ids = existing.get("ids", []) if isinstance(existing, dict) else []
+    ids = _existing_corpus_document_ids(vector_db, corpus_name)
     if ids:
         logger.info(f"Removing {len(ids)} existing chunks for corpus '{corpus_name}'.")
         vector_db.delete(ids=ids)
+
+
+def _existing_corpus_document_ids(vector_db: Chroma, corpus_name: str) -> list[str]:
+    try:
+        existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+    except Exception:
+        return []
+    ids = existing.get("ids", []) if isinstance(existing, dict) else []
+    return [str(item) for item in ids]
 
 
 def _add_documents(vector_db: Chroma, documents: list[Document]) -> None:
@@ -606,13 +637,19 @@ def _add_documents(vector_db: Chroma, documents: list[Document]) -> None:
     vector_db.add_texts(texts=texts, metadatas=metadatas, ids=ids)
 
 
-def _rebuild_vector_db_in_place(documents: list[Document], persist_path: Path) -> Chroma:
+def _rebuild_vector_db_in_place(
+    documents: list[Document],
+    persist_path: Path,
+    *,
+    cancel_event: Event | None = None,
+) -> Chroma:
+    raise_if_cancelled(cancel_event)
     if persist_path.exists():
         logger.info("Windows mode: removing existing Chroma DB before in-place rebuild.")
         shutil.rmtree(persist_path)
 
     logger.info("Windows mode: rebuilding Chroma DB in place to avoid rename/file-lock issues.")
-    embeddings_model = get_embedding_model()
+    embeddings_model = get_embedding_model(cancel_event=cancel_event)
     vector_db = Chroma.from_documents(
         documents=documents,
         embedding=embeddings_model,

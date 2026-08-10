@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from threading import Event
+
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
@@ -7,8 +9,8 @@ from .config import CHROMA_COLLECTION_NAME, CHROMA_DB_DIR, COLLECTION_CONFIGURAT
 from .embedding import get_embedding_model
 
 
-def load_vector_db(persist_directory: str = CHROMA_DB_DIR) -> Chroma:
-    embeddings_model = get_embedding_model()
+def load_vector_db(persist_directory: str = CHROMA_DB_DIR, *, cancel_event: Event | None = None) -> Chroma:
+    embeddings_model = get_embedding_model(cancel_event=cancel_event)
     return Chroma(
         collection_name=CHROMA_COLLECTION_NAME,
         persist_directory=persist_directory,

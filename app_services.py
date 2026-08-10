@@ -8,6 +8,7 @@ import retrieval.embedding as retrieval_embedding
 import tempfile
 import zipfile
 from datetime import datetime, timezone
+from threading import Event
 from typing import Any, Callable
 from pathlib import Path
 
@@ -112,6 +113,7 @@ def rebuild_knowledge_base_from_local_files(
     corpus_name: str,
     model: str | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> tuple[list[Path], int]:
     ensure_build_runtime()
     _emit_progress(progress_callback, 1, "正在复制源文件")
@@ -124,6 +126,7 @@ def rebuild_knowledge_base_from_local_files(
         file_paths=get_corpus_txt_files(corpus_name, DOC_DIR),
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
     file_count = len(get_all_txt_files(DOC_DIR))
     _emit_progress(progress_callback, 100, "知识库构建完成")
@@ -135,6 +138,7 @@ def rebuild_selected_corpus(
     *,
     model: str | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> int:
     ensure_build_runtime()
     _emit_progress(progress_callback, 1, f"开始重建知识库“{corpus_name}”")
@@ -142,6 +146,7 @@ def rebuild_selected_corpus(
         corpus_name,
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
     _emit_progress(progress_callback, 100, "知识库重建完成")
     return len(get_all_txt_files(DOC_DIR))
@@ -153,6 +158,7 @@ def update_corpus_incrementally(
     corpus_name: str,
     model: str | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
+    cancel_event: Event | None = None,
 ) -> dict[str, Any]:
     ensure_build_runtime()
     _emit_progress(progress_callback, 1, "正在复制增量文件")
@@ -165,6 +171,7 @@ def update_corpus_incrementally(
         file_paths=saved_paths,
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
     stats["saved_files"] = len(saved_paths)
     stats["file_count"] = len(get_all_txt_files(DOC_DIR))
@@ -345,6 +352,7 @@ def load_runtime_settings() -> dict[str, str]:
         "SILICONFLOW_API_BASE": os.getenv("SILICONFLOW_API_BASE", "https://api.siliconflow.cn/v1"),
         "RAG_EMBEDDING_MODEL": os.getenv("RAG_EMBEDDING_MODEL", "BAAI/bge-m3"),
         "RAG_TOP_K": os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K)),
+        "RAG_PREPROCESS_ALLOW_FALLBACK": os.getenv("RAG_PREPROCESS_ALLOW_FALLBACK", "false"),
         "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": os.getenv("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true"),
         "STORYRAG_SHOW_DEBUG_PANEL": os.getenv("STORYRAG_SHOW_DEBUG_PANEL", "0"),
     }
@@ -407,6 +415,7 @@ def save_runtime_settings(settings: dict[str, str]) -> None:
         "SILICONFLOW_API_BASE",
         "RAG_EMBEDDING_MODEL",
         "RAG_TOP_K",
+        "RAG_PREPROCESS_ALLOW_FALLBACK",
         "RAG_QUERY_PREPROCESS_USE_DEEPSEEK",
         "STORYRAG_SHOW_DEBUG_PANEL",
     }

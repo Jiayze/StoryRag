@@ -5,10 +5,11 @@ import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from typing import Callable
 
 from core.config import (
@@ -20,7 +21,7 @@ from core.config import (
     MIN_RELATION_PERSON_FREQUENCY,
     PREPROCESS_CONCURRENCY,
 )
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from .enrichment import build_enricher, merge_keywords, merge_metadata
 from .schema import (
     ChapterArtifact,
@@ -327,6 +328,7 @@ def preprocess_files(
     progress_callback: Callable[[int, str], None] | None = None,
     progress_start: int = 0,
     progress_end: int = 80,
+    cancel_event: Event | None = None,
 ) -> PreprocessingResult:
     if not file_paths:
         raise ValueError("No text files were provided for preprocessing.")
@@ -335,7 +337,12 @@ def preprocess_files(
     documents: list[SourceDocumentArtifact] = []
     chapters: list[ChapterArtifact] = []
     chunks: list[ChunkArtifact] = []
-    enricher = build_enricher(enabled=use_llm_enrichment, model=llm_model)
+    effective_cancel_event = cancel_event or Event()
+    enricher = build_enricher(
+        enabled=use_llm_enrichment,
+        model=llm_model,
+        cancel_event=effective_cancel_event,
+    )
     logger.info(
         "Preprocessing started: "
         f"documents={len(file_paths)}, llm_enrichment={'on' if enricher else 'off'}."
@@ -343,6 +350,7 @@ def preprocess_files(
     _emit_progress(progress_callback, progress_start, f"开始预处理 {len(file_paths)} 个文档")
 
     for doc_number, path in enumerate(file_paths, start=1):
+        raise_if_cancelled(effective_cancel_event)
         logger.info(f"Loading document {doc_number}/{len(file_paths)}: {path.name}")
         doc_start, doc_end = _progress_slice(progress_start, progress_end, doc_number - 1, len(file_paths))
         _emit_progress(progress_callback, doc_start, f"正在读取文档 {doc_number}/{len(file_paths)}：{path.name}")
@@ -363,6 +371,7 @@ def preprocess_files(
             progress_callback=progress_callback,
             progress_start=doc_start,
             progress_end=doc_end,
+            cancel_event=effective_cancel_event,
         )
         role_index_chunks = _build_role_index_chunks(
             loaded,
@@ -372,6 +381,7 @@ def preprocess_files(
             lexicon=lexicon,
             enricher=enricher,
             starting_chunk_index=len(doc_chunks),
+            cancel_event=effective_cancel_event,
         )
         if role_index_chunks:
             doc_chunks.extend(role_index_chunks)
@@ -398,6 +408,9 @@ def preprocess_files(
                     "llm_model": getattr(enricher, "model", "") if enricher else "",
                     "chunk_size": CHUNK_SIZE,
                     "chunk_overlap": CHUNK_OVERLAP,
+                    "llm_degraded_chunk_count": sum(
+                        1 for chunk in doc_chunks if bool(chunk.metadata.get("llm_degraded"))
+                    ),
                 },
             )
         )
@@ -626,12 +639,14 @@ def _chunk_document(
     progress_callback: Callable[[int, str], None] | None = None,
     progress_start: int = 0,
     progress_end: int = 80,
+    cancel_event: Event | None = None,
 ) -> list[ChunkArtifact]:
     chunks: list[ChunkArtifact] = []
     chunk_index = 0
 
     total_chapters = len(chapters)
     for chapter_number, chapter in enumerate(chapters, start=1):
+        raise_if_cancelled(cancel_event)
         chapter_start, chapter_end = _progress_slice(progress_start, progress_end, chapter_number - 1, total_chapters)
         _emit_progress(
             progress_callback,
@@ -675,6 +690,8 @@ def _chunk_document(
             chapter.metadata = merge_metadata(base=chapter.metadata, enriched=chapter_enrichment.metadata)
             if chapter_enrichment.used_llm:
                 chapter.metadata["llm_enriched"] = True
+            if chapter_enrichment.degraded:
+                chapter.metadata["llm_degraded"] = True
 
         local_chunks = _split_text(chapter.text)
         logger.info(
@@ -686,6 +703,7 @@ def _chunk_document(
         # 阶段1:串行准备(字符定位 search_cursor 有状态,必须按序),只算本地字段,不发 LLM
         prepared_chunks: list[dict] = []
         for local_text in local_chunks:
+            raise_if_cancelled(cancel_event)
             text = local_text.strip()
             if not text:
                 continue
@@ -720,6 +738,7 @@ def _chunk_document(
         # 阶段2:并发增强(每个 chunk 一次 LLM 调用,纯网络等待,用线程池并发;结果写回各自记录)
         if enricher and prepared_chunks:
             def _enrich_one(record: dict) -> None:
+                raise_if_cancelled(cancel_event)
                 record["enrichment"] = enricher.enrich_chunk(
                     chapter_title=chapter.title,
                     text=record["text"],
@@ -738,11 +757,21 @@ def _chunk_document(
                 f"正在增强章节 {chapter_number}/{total_chapters}：{chapter.title}",
             )
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                list(executor.map(_enrich_one, prepared_chunks))
+                futures = [executor.submit(_enrich_one, record) for record in prepared_chunks]
+                try:
+                    for future in as_completed(futures):
+                        future.result()
+                except Exception:
+                    if cancel_event is not None:
+                        cancel_event.set()
+                    for future in futures:
+                        future.cancel()
+                    raise
 
         # 阶段3:串行组装(保持原顺序、chunk_index、占位符判断与相邻链接完全不变)
         total_prepared = len(prepared_chunks)
         for prepared_number, record in enumerate(prepared_chunks, start=1):
+            raise_if_cancelled(cancel_event)
             text = record["text"]
             char_start = record["char_start"]
             char_end = record["char_end"]
@@ -751,6 +780,7 @@ def _chunk_document(
             chunk_metadata = record["metadata"]
 
             chunk_enrichment = record["enrichment"]
+            degraded_scopes = ["chapter"] if chapter.metadata.get("llm_degraded") else []
             if chunk_enrichment is not None:
                 chunk_keywords = merge_keywords(chunk_enrichment.keywords, chunk_keywords, limit=8)
                 chunk_metadata = merge_metadata(base=chunk_metadata, enriched=chunk_enrichment.metadata)
@@ -758,6 +788,11 @@ def _chunk_document(
                     chunk_metadata["llm_relations"] = chunk_enrichment.relations
                 if chunk_enrichment.used_llm:
                     chunk_metadata["llm_enriched"] = True
+                if chunk_enrichment.degraded:
+                    degraded_scopes.append("chunk")
+            if degraded_scopes:
+                chunk_metadata["llm_degraded"] = True
+                chunk_metadata["llm_degraded_scopes"] = degraded_scopes
             chunk_metadata.update(
                 {
                     "chapter_keywords": chapter.keywords,
@@ -861,12 +896,14 @@ def _build_role_index_chunks(
     lexicon: EntityLexicon,
     enricher,
     starting_chunk_index: int,
+    cancel_event: Event | None = None,
 ) -> list[ChunkArtifact]:
     if not chunks:
         return []
 
     role_chunks: list[ChunkArtifact] = []
     role_index = starting_chunk_index
+    raise_if_cancelled(cancel_event)
 
     doc_role_chunk = _build_single_role_index_chunk(
         loaded,
@@ -897,6 +934,7 @@ def _build_role_index_chunks(
         by_volume[(label, volume_index)].append(chunk)
 
     for (volume_label, volume_index), volume_chunks in sorted(by_volume.items(), key=lambda item: item[0][1]):
+        raise_if_cancelled(cancel_event)
         role_chunk = _build_single_role_index_chunk(
             loaded,
             doc_id=doc_id,
@@ -976,6 +1014,7 @@ def _build_single_role_index_chunk(
     llm_major = fallback_major
     llm_relationships = fallback_relationships
     llm_summary = role_summary
+    role_index_degraded = False
 
     if enricher:
         role_enrichment = enricher.enrich_role_index(
@@ -994,6 +1033,8 @@ def _build_single_role_index_chunk(
             male_candidates = role_enrichment.male_characters or male_candidates
             llm_relationships = role_enrichment.important_relationships or fallback_relationships
             llm_keywords = role_enrichment.keywords
+        if role_enrichment.degraded:
+            role_index_degraded = True
 
     text = _render_role_index_text(
         scope_label=scope_label,
@@ -1029,6 +1070,9 @@ def _build_single_role_index_chunk(
     if volume_label and volume_index is not None:
         chunk_metadata["volume_label"] = volume_label
         chunk_metadata["volume_index"] = volume_index
+    if role_index_degraded:
+        chunk_metadata["llm_degraded"] = True
+        chunk_metadata["llm_degraded_scopes"] = ["role_index"]
 
     chunk_id = _stable_id(
         "chunk",

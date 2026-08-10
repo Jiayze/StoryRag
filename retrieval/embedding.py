@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event
 
 from openai import OpenAI
 
-from core import get_logger
+from core import OperationCancelled, get_logger, raise_if_cancelled
 
 from .config import (
     EMBEDDING_API_BASE,
@@ -36,6 +37,7 @@ class CompatibleOpenAIEmbeddings:
         timeout: float = EMBEDDING_REQUEST_TIMEOUT,
         concurrency: int = EMBEDDING_CONCURRENCY,
         max_retries: int = EMBEDDING_MAX_RETRIES,
+        cancel_event: Event | None = None,
     ) -> None:
         self.model = model
         self.chunk_size = chunk_size
@@ -43,8 +45,10 @@ class CompatibleOpenAIEmbeddings:
         self.client = OpenAI(api_key=openai_api_key, base_url=openai_api_base, timeout=timeout)
         self.concurrency = max(1, int(concurrency))
         self.max_retries = max(1, int(max_retries))
+        self.cancel_event = cancel_event
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        raise_if_cancelled(self.cancel_event)
         if not texts:
             return []
 
@@ -82,10 +86,18 @@ class CompatibleOpenAIEmbeddings:
                 }
                 # fut.result() 会把批次内重试耗尽后的异常重新抛出,让建库整体失败
                 # 而非静默产出不完整向量(embedding 的完整性比"尽量跑完"更重要)。
-                for fut in as_completed(future_to_index):
-                    batch_index = future_to_index[fut]
-                    _record(batch_index, fut.result())
+                try:
+                    for fut in as_completed(future_to_index):
+                        batch_index = future_to_index[fut]
+                        _record(batch_index, fut.result())
+                except Exception:
+                    if self.cancel_event is not None:
+                        self.cancel_event.set()
+                    for future in future_to_index:
+                        future.cancel()
+                    raise
 
+        raise_if_cancelled(self.cancel_event)
         logger.info("Embedding completed for %d chunks.", total)
         embeddings: list[list[float]] = []
         for vectors in results:
@@ -93,6 +105,7 @@ class CompatibleOpenAIEmbeddings:
         return embeddings
 
     def embed_query(self, text: str) -> list[float]:
+        raise_if_cancelled(self.cancel_event)
         # 查询热路径:单批、不打建库日志,避免每次提问刷屏
         return self._embed_batch_with_retry([text], 0, 1, quiet=True)[0]
 
@@ -106,6 +119,7 @@ class CompatibleOpenAIEmbeddings:
     ) -> list[list[float]]:
         last_exc: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
+            raise_if_cancelled(self.cancel_event)
             try:
                 response = self.client.embeddings.create(model=self.model, input=batch)
                 vectors = [item.embedding for item in response.data]
@@ -114,6 +128,8 @@ class CompatibleOpenAIEmbeddings:
                         f"embedding count mismatch: got {len(vectors)} for {len(batch)} inputs"
                     )
                 return vectors
+            except OperationCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 — 需要对任意网络/解析异常重试
                 last_exc = exc
                 if attempt < self.max_retries:
@@ -122,7 +138,11 @@ class CompatibleOpenAIEmbeddings:
                         "Embedding batch %d/%d failed (attempt %d/%d): %s; retrying in %.1fs.",
                         batch_index + 1, n_batches, attempt, self.max_retries, exc, sleep_s,
                     )
-                    time.sleep(sleep_s)
+                    if self.cancel_event is not None:
+                        if self.cancel_event.wait(sleep_s):
+                            raise_if_cancelled(self.cancel_event)
+                    else:
+                        time.sleep(sleep_s)
                 elif not quiet:
                     logger.error(
                         "Embedding batch %d/%d failed after %d attempts: %s",
@@ -132,7 +152,7 @@ class CompatibleOpenAIEmbeddings:
         raise last_exc
 
 
-def get_embedding_model() -> CompatibleOpenAIEmbeddings:
+def get_embedding_model(*, cancel_event: Event | None = None) -> CompatibleOpenAIEmbeddings:
     if not EMBEDDING_API_KEY:
         raise RuntimeError("Missing SILICONFLOW_API_KEY, cannot create embedding model.")
     return CompatibleOpenAIEmbeddings(
@@ -140,4 +160,5 @@ def get_embedding_model() -> CompatibleOpenAIEmbeddings:
         openai_api_key=EMBEDDING_API_KEY,
         openai_api_base=EMBEDDING_API_BASE,
         chunk_size=EMBEDDING_BATCH_SIZE,
+        cancel_event=cancel_event,
     )
