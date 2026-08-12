@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from app_services import (
     ask_story_question,
     available_corpus_names,
+    delete_file_volumes,
     export_knowledge_package,
     import_knowledge_package,
     inspect_knowledge_package,
@@ -50,6 +51,7 @@ from app_services import (
     preview_incremental_update,
     rebuild_knowledge_base_from_local_files,
     rebuild_selected_corpus,
+    reorder_file_volumes,
     save_runtime_settings,
     save_alias_entries,
     update_corpus_incrementally,
@@ -58,7 +60,14 @@ from qa.context import format_selected_contexts
 from retrieval import format_debug_table
 from core import get_logger
 
-from .dialogs import AliasManagerDialog, BuildProgressDialog, CorpusTargetDialog, LogViewerDialog, SettingsDialog
+from .dialogs import (
+    AliasManagerDialog,
+    BuildProgressDialog,
+    CorpusTargetDialog,
+    DeleteVolumesDialog,
+    LogViewerDialog,
+    SettingsDialog,
+)
 from .widgets import DropdownSelect
 from .workers import FunctionWorker
 
@@ -223,13 +232,20 @@ class StoryRagWindow(QMainWindow):
         corpus_layout.addWidget(self.scope_warning_label)
         self.corpus_tree = QTreeWidget()
         self.corpus_tree.setHeaderHidden(True)
-        self.corpus_tree.setSelectionMode(QAbstractItemView.NoSelection)
-        self.corpus_tree.setFocusPolicy(Qt.NoFocus)
+        self.corpus_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.corpus_tree.setDragEnabled(True)
+        self.corpus_tree.viewport().setAcceptDrops(True)
+        self.corpus_tree.setDropIndicatorShown(True)
+        self.corpus_tree.setDragDropMode(QAbstractItemView.InternalMove)
+        self.corpus_tree.setDefaultDropAction(Qt.MoveAction)
+        self.corpus_tree.setFocusPolicy(Qt.StrongFocus)
         self.corpus_tree.setMinimumHeight(190)
         self.corpus_tree.setMaximumHeight(340)
         self.corpus_tree.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.corpus_tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.corpus_tree.itemChanged.connect(self._handle_scope_item_changed)
+        self.corpus_tree.model().rowsMoved.connect(self._handle_volume_rows_moved)
+        self.corpus_tree.itemSelectionChanged.connect(self._sync_volume_actions)
         corpus_layout.addWidget(self.corpus_tree)
         corpus_buttons = QHBoxLayout()
         select_all_button = QPushButton("全选")
@@ -242,6 +258,11 @@ class StoryRagWindow(QMainWindow):
         clear_button.clicked.connect(lambda: self._set_all_corpora_checked(False))
         corpus_buttons.addWidget(select_all_button)
         corpus_buttons.addWidget(clear_button)
+        self.delete_volumes_button = QPushButton("删除选中卷")
+        self.delete_volumes_button.setProperty("danger", True)
+        self.delete_volumes_button.setEnabled(False)
+        self.delete_volumes_button.clicked.connect(self.delete_selected_volumes)
+        corpus_buttons.addWidget(self.delete_volumes_button)
         corpus_layout.addLayout(corpus_buttons)
         layout.addWidget(corpus_card)
 
@@ -1143,6 +1164,7 @@ class StoryRagWindow(QMainWindow):
         self.import_package_button.setEnabled(not busy)
         self.rebuild_button.setEnabled(not busy)
         self.alias_button.setEnabled(not busy)
+        self._sync_volume_actions()
         if self.save_settings_button is not None:
             self.save_settings_button.setEnabled(not busy)
 
@@ -1167,7 +1189,8 @@ class StoryRagWindow(QMainWindow):
         names = [str(item.get("corpus_name", "")).strip() for item in corpora if str(item.get("corpus_name", "")).strip()]
         for name in names:
             root = QTreeWidgetItem([name])
-            root.setFlags(root.flags() | Qt.ItemIsUserCheckable)
+            root.setFlags(root.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsDropEnabled)
+            root.setFlags(root.flags() & ~Qt.ItemIsDragEnabled)
             root.setData(0, Qt.UserRole, {"type": "corpus", "corpus_name": name})
             root.setCheckState(0, Qt.Checked if not existing_corpora or name in existing_corpora else Qt.Unchecked)
             volumes = list((self.scope_catalog.get(name) or {}).get("volumes", []) or [])
@@ -1180,8 +1203,17 @@ class StoryRagWindow(QMainWindow):
                 has_real_volume = True
                 label = f"{volume.get('volume_label') or f'第{volume_index}卷'} ({volume.get('chunk_count', 0)})"
                 child = QTreeWidgetItem([label])
-                child.setFlags(child.flags() | Qt.ItemIsUserCheckable)
-                child.setData(0, Qt.UserRole, {"type": "volume", "corpus_name": name, "volume_index": int(volume_index)})
+                child.setFlags(child.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled)
+                child.setData(
+                    0,
+                    Qt.UserRole,
+                    {
+                        "type": "volume",
+                        "corpus_name": name,
+                        "volume_id": str(volume.get("volume_id") or ""),
+                        "volume_index": int(volume_index),
+                    },
+                )
                 if selected_volume_indices:
                     child.setCheckState(0, Qt.Checked if int(volume_index) in selected_volume_indices else Qt.Unchecked)
                 else:
@@ -1195,6 +1227,7 @@ class StoryRagWindow(QMainWindow):
             self.corpus_tree.addTopLevelItem(root)
             root.setExpanded(True)
         self.corpus_tree.blockSignals(False)
+        self._sync_volume_actions()
         self._update_scope_warning()
         self._update_question_placeholder()
 
@@ -1623,7 +1656,80 @@ class StoryRagWindow(QMainWindow):
                 )
                 parent.setCheckState(0, Qt.Checked if any_checked else Qt.Unchecked)
         self.corpus_tree.blockSignals(False)
+        self._sync_volume_actions()
         self._update_scope_warning()
+
+    def _selected_volume_items(self) -> list[QTreeWidgetItem]:
+        return [
+            item
+            for item in self.corpus_tree.selectedItems()
+            if (item.data(0, Qt.UserRole) or {}).get("type") == "volume"
+        ]
+
+    def _sync_volume_actions(self) -> None:
+        if hasattr(self, "delete_volumes_button"):
+            self.delete_volumes_button.setEnabled(bool(self._selected_volume_items()) and not self.busy)
+
+    def _handle_volume_rows_moved(self, parent, _start: int, _end: int, _destination, _row: int) -> None:
+        if parent != _destination:
+            QTimer.singleShot(0, self.refresh_workspace)
+            return
+        item = self.corpus_tree.itemFromIndex(parent)
+        if item is None:
+            return
+        root_data = item.data(0, Qt.UserRole) or {}
+        if root_data.get("type") != "corpus":
+            return
+        corpus_name = str(root_data.get("corpus_name") or "").strip()
+        volume_ids = []
+        for index in range(item.childCount()):
+            child_data = item.child(index).data(0, Qt.UserRole) or {}
+            if child_data.get("type") == "volume" and child_data.get("volume_id"):
+                volume_ids.append(str(child_data["volume_id"]))
+        if volume_ids:
+            self._run_async(
+                reorder_file_volumes,
+                corpus_name,
+                volume_ids,
+                busy_text="正在保存卷顺序",
+                success_handler=lambda _result: self._handle_volume_order_saved(corpus_name),
+                error_title="保存卷顺序失败",
+            )
+
+    def _handle_volume_order_saved(self, corpus_name: str) -> None:
+        self.refresh_workspace()
+        self._append_log(f"知识库“{corpus_name}”的文件卷顺序已保存。")
+
+    def delete_selected_volumes(self) -> None:
+        selected = self._selected_volume_items()
+        if not selected:
+            return
+        groups: dict[str, list[dict]] = {}
+        for item in selected:
+            data = item.data(0, Qt.UserRole) or {}
+            corpus_name = str(data.get("corpus_name") or "").strip()
+            volume_id = str(data.get("volume_id") or "").strip()
+            if corpus_name and volume_id:
+                groups.setdefault(corpus_name, []).append({"volume_id": volume_id, "label": item.text(0).rsplit(" (", 1)[0]})
+        if len(groups) != 1:
+            QMessageBox.warning(self, "不能跨知识库删除", "一次只能删除同一知识库中的文件卷。")
+            return
+        corpus_name, volumes = next(iter(groups.items()))
+        dialog = DeleteVolumesDialog([str(volume["label"]) for volume in volumes], self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._run_async(
+            delete_file_volumes,
+            corpus_name,
+            [str(volume["volume_id"]) for volume in volumes],
+            busy_text="正在删除文件卷",
+            success_handler=partial(self._handle_volumes_deleted, corpus_name),
+            error_title="删除文件卷失败",
+        )
+
+    def _handle_volumes_deleted(self, corpus_name: str, result: dict) -> None:
+        self.refresh_workspace()
+        self._append_log(f"知识库“{corpus_name}”已删除 {result.get('deleted_count', 0)} 个文件卷。")
 
     def _update_scope_warning(self) -> None:
         scope = self._selected_search_scope()

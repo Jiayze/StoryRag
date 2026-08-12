@@ -2,6 +2,7 @@ from .service import (
     DOC_DIR,
     artifact_to_document,
     build_vector_db_from_files,
+    delete_corpus_volumes,
     build_corpus_vector_db,
     ensure_corpus_dir,
     ensure_doc_dir,
@@ -11,6 +12,7 @@ from .service import (
     main,
     rebuild_existing_corpus,
     rebuild_vector_db,
+    reorder_corpus_volumes,
     update_corpus_vector_db_incremental,
 )
 
@@ -18,6 +20,7 @@ __all__ = [
     "DOC_DIR",
     "artifact_to_document",
     "build_vector_db_from_files",
+    "delete_corpus_volumes",
     "build_corpus_vector_db",
     "ensure_corpus_dir",
     "ensure_doc_dir",
@@ -27,5 +30,6 @@ __all__ = [
     "main",
     "rebuild_existing_corpus",
     "rebuild_vector_db",
+    "reorder_corpus_volumes",
     "update_corpus_vector_db_incremental",
 ]

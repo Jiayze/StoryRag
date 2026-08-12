@@ -323,6 +323,7 @@ def preprocess_files(
     file_paths: list[Path],
     base_dir: Path | None = None,
     *,
+    volume_metadata_by_relative_path: dict[str, dict[str, object]] | None = None,
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
@@ -349,14 +350,29 @@ def preprocess_files(
     )
     _emit_progress(progress_callback, progress_start, f"开始预处理 {len(file_paths)} 个文档")
 
+    volume_metadata_by_relative_path = volume_metadata_by_relative_path or {}
+    next_volume_index_by_corpus: dict[str, int] = defaultdict(lambda: 1)
+
     for doc_number, path in enumerate(file_paths, start=1):
         raise_if_cancelled(effective_cancel_event)
         logger.info(f"Loading document {doc_number}/{len(file_paths)}: {path.name}")
         doc_start, doc_end = _progress_slice(progress_start, progress_end, doc_number - 1, len(file_paths))
         _emit_progress(progress_callback, doc_start, f"正在读取文档 {doc_number}/{len(file_paths)}：{path.name}")
         loaded = _load_text(path, base_dir=base_dir)
+        corpus_name = _infer_corpus_name(loaded.relative_path)
         lexicon = _build_entity_lexicon(loaded.normalized_text)
         doc_id = _stable_id("doc", loaded.relative_path, loaded.normalized_sha1)
+        configured_volume = volume_metadata_by_relative_path.get(loaded.relative_path) or {}
+        try:
+            volume_index = int(configured_volume.get("volume_index"))
+        except (TypeError, ValueError):
+            volume_index = next_volume_index_by_corpus[corpus_name]
+        next_volume_index_by_corpus[corpus_name] = max(next_volume_index_by_corpus[corpus_name], volume_index + 1)
+        file_volume = _file_volume_metadata(
+            loaded.path.name,
+            volume_index=volume_index,
+            volume_id=str(configured_volume.get("volume_id") or doc_id),
+        )
 
         doc_chapters = _split_into_chapters(loaded)
         logger.info(
@@ -372,6 +388,7 @@ def preprocess_files(
             progress_start=doc_start,
             progress_end=doc_end,
             cancel_event=effective_cancel_event,
+            file_volume=file_volume,
         )
         role_index_chunks = _build_role_index_chunks(
             loaded,
@@ -382,6 +399,7 @@ def preprocess_files(
             enricher=enricher,
             starting_chunk_index=len(doc_chunks),
             cancel_event=effective_cancel_event,
+            file_volume=file_volume,
         )
         if role_index_chunks:
             doc_chunks.extend(role_index_chunks)
@@ -393,7 +411,7 @@ def preprocess_files(
                 source_path=str(loaded.path),
                 relative_path=loaded.relative_path,
                 doc_name=loaded.path.name,
-                corpus_name=_infer_corpus_name(loaded.relative_path),
+                corpus_name=corpus_name,
                 encoding=loaded.encoding,
                 raw_sha1=loaded.raw_sha1,
                 normalized_sha1=loaded.normalized_sha1,
@@ -408,6 +426,9 @@ def preprocess_files(
                     "llm_model": getattr(enricher, "model", "") if enricher else "",
                     "chunk_size": CHUNK_SIZE,
                     "chunk_overlap": CHUNK_OVERLAP,
+                    "volume_id": file_volume["volume_id"],
+                    "volume_label": (file_volume or {}).get("volume_label"),
+                    "volume_index": (file_volume or {}).get("volume_index"),
                     "llm_degraded_chunk_count": sum(
                         1 for chunk in doc_chunks if bool(chunk.metadata.get("llm_degraded"))
                     ),
@@ -435,6 +456,17 @@ def preprocess_files(
         chapters=chapters,
         chunks=chunks,
         relations=relations,
+        volumes=[
+            {
+                "volume_id": str(document.metadata["volume_id"]),
+                "volume_label": str(document.metadata["volume_label"]),
+                "volume_index": int(document.metadata["volume_index"]),
+                "doc_id": document.doc_id,
+                "doc_name": document.doc_name,
+                "relative_path": document.relative_path,
+            }
+            for document in documents
+        ],
     )
 
 
@@ -463,6 +495,7 @@ def chunk_to_payload(chunk: ChunkArtifact) -> tuple[str, dict[str, object], str]
         "relations": chunk.metadata.get("relations", []),
         "volume_label": chunk.metadata.get("volume_label"),
         "volume_index": chunk.metadata.get("volume_index"),
+        "volume_id": chunk.metadata.get("volume_id"),
         "is_placeholder_chunk": bool(chunk.metadata.get("is_placeholder_chunk")),
     }
     metadata.update(chunk.metadata)
@@ -640,6 +673,7 @@ def _chunk_document(
     progress_start: int = 0,
     progress_end: int = 80,
     cancel_event: Event | None = None,
+    file_volume: dict[str, object] | None = None,
 ) -> list[ChunkArtifact]:
     chunks: list[ChunkArtifact] = []
     chunk_index = 0
@@ -670,7 +704,8 @@ def _chunk_document(
         chapter.summary = _build_summary(chapter.text, limit=CHAPTER_SUMMARY_LENGTH)
         chapter.metadata.update(_extract_metadata(chapter.text, keywords=chapter.keywords, lexicon=lexicon))
         chapter.metadata.update(
-            _extract_volume_metadata(
+            file_volume
+            or _extract_volume_metadata(
                 chapter.title,
                 chapter.text,
                 source_hint=f"{loaded.relative_path} {loaded.path.name}",
@@ -692,6 +727,8 @@ def _chunk_document(
                 chapter.metadata["llm_enriched"] = True
             if chapter_enrichment.degraded:
                 chapter.metadata["llm_degraded"] = True
+        if file_volume:
+            chapter.metadata.update(file_volume)
 
         local_chunks = _split_text(chapter.text)
         logger.info(
@@ -801,6 +838,7 @@ def _chunk_document(
                     "chapter_events": chapter.metadata.get("events", []),
                     "chapter_objects": chapter.metadata.get("objects", []),
                     "chapter_aliases": chapter.metadata.get("aliases", []),
+                    "volume_id": chapter.metadata.get("volume_id"),
                     "volume_label": chapter.metadata.get("volume_label"),
                     "volume_index": chapter.metadata.get("volume_index"),
                     "relative_path": loaded.relative_path,
@@ -897,6 +935,7 @@ def _build_role_index_chunks(
     enricher,
     starting_chunk_index: int,
     cancel_event: Event | None = None,
+    file_volume: dict[str, object] | None = None,
 ) -> list[ChunkArtifact]:
     if not chunks:
         return []
@@ -905,21 +944,30 @@ def _build_role_index_chunks(
     role_index = starting_chunk_index
     raise_if_cancelled(cancel_event)
 
+    file_volume_label = str((file_volume or {}).get("volume_label") or "").strip()
+    file_volume_index = (file_volume or {}).get("volume_index")
+    doc_scope_label = file_volume_label or "全文"
     doc_role_chunk = _build_single_role_index_chunk(
         loaded,
         doc_id=doc_id,
-        chapter_id=_stable_id("chapter", doc_id, "synthetic", "角色总表"),
-        chapter_title="角色总表",
+        chapter_id=_stable_id("chapter", doc_id, "synthetic", doc_scope_label, "角色总表"),
+        chapter_title=f"{file_volume_label}角色总表" if file_volume_label else "角色总表",
         chapter_index=-1,
-        scope_label="全文",
+        scope_label=doc_scope_label,
         source_chunks=chunks,
         lexicon=lexicon,
         enricher=enricher,
         chunk_index=role_index,
+        volume_label=file_volume_label or None,
+        volume_index=int(file_volume_index) if file_volume_index is not None else None,
+        volume_id=str((file_volume or {}).get("volume_id") or "") or None,
     )
     if doc_role_chunk:
         role_chunks.append(doc_role_chunk)
         role_index += 1
+
+    if file_volume:
+        return role_chunks
 
     by_volume: dict[tuple[str, int], list[ChunkArtifact]] = defaultdict(list)
     for chunk in chunks:
@@ -948,6 +996,7 @@ def _build_role_index_chunks(
             chunk_index=role_index,
             volume_label=volume_label,
             volume_index=volume_index,
+            volume_id=None,
         )
         if role_chunk:
             role_chunks.append(role_chunk)
@@ -970,6 +1019,7 @@ def _build_single_role_index_chunk(
     chunk_index: int,
     volume_label: str | None = None,
     volume_index: int | None = None,
+    volume_id: str | None = None,
 ) -> ChunkArtifact | None:
     person_counter: Counter[str] = Counter()
     relation_counter: Counter[str] = Counter()
@@ -1070,6 +1120,7 @@ def _build_single_role_index_chunk(
     if volume_label and volume_index is not None:
         chunk_metadata["volume_label"] = volume_label
         chunk_metadata["volume_index"] = volume_index
+        chunk_metadata["volume_id"] = volume_id
     if role_index_degraded:
         chunk_metadata["llm_degraded"] = True
         chunk_metadata["llm_degraded_scopes"] = ["role_index"]
@@ -1160,6 +1211,26 @@ def _extract_volume_metadata(title: str, text: str, source_hint: str = "") -> di
     return {
         "volume_label": label,
         "volume_index": index,
+    }
+
+
+def _file_volume_metadata(
+    filename: str,
+    *,
+    volume_index: int,
+    volume_id: str,
+) -> dict[str, object]:
+    label = Path(str(filename)).stem.strip() or str(filename).strip()
+    if not label:
+        raise ValueError("A file volume must have a visible filename label.")
+    if int(volume_index) < 1:
+        raise ValueError("A file volume index must be greater than zero.")
+    if not str(volume_id).strip():
+        raise ValueError("A file volume must have a stable volume_id.")
+    return {
+        "volume_id": str(volume_id),
+        "volume_label": label,
+        "volume_index": int(volume_index),
     }
 
 

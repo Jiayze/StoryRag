@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -85,6 +86,113 @@ class LogViewerDialog(QDialog):
     def _scroll_to_bottom(self) -> None:
         scrollbar = self.log_output.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
+
+
+class ConfirmTextLineEdit(QLineEdit):
+    """A confirmation field that only accepts text physically typed by the user."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+
+    def keyPressEvent(self, event) -> None:
+        blocked = {
+            QKeySequence.Paste,
+            QKeySequence.Copy,
+            QKeySequence.Cut,
+        }
+        if any(event.matches(sequence) for sequence in blocked) or (
+            event.key() == Qt.Key_Insert and bool(event.modifiers() & Qt.ShiftModifier)
+        ):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def insertFromMimeData(self, source) -> None:
+        return
+
+    def paste(self) -> None:
+        return
+
+    def copy(self) -> None:
+        return
+
+    def cut(self) -> None:
+        return
+
+    def dragEnterEvent(self, event) -> None:
+        event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        event.ignore()
+
+    def dropEvent(self, event) -> None:
+        event.ignore()
+
+    def contextMenuEvent(self, event) -> None:
+        event.accept()
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Drop:
+            event.accept()
+            return True
+        return super().event(event)
+
+
+class DeleteVolumesDialog(QDialog):
+    def __init__(self, volume_labels: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("确认删除文件卷")
+        self.setModal(True)
+        self.resize(620, 310)
+        self.volume_labels = list(volume_labels)
+        self.confirmation_text = build_delete_confirmation_text(self.volume_labels)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+        title = QLabel("删除文件卷")
+        title.setProperty("sectionTitle", True)
+        root.addWidget(title)
+        message = QLabel("将永久删除以下文件卷及其原始文本、处理结果、关系和既有向量：")
+        message.setWordWrap(True)
+        root.addWidget(message)
+        target = QLabel("\n".join(self.volume_labels))
+        target.setProperty("warningText", True)
+        target.setTextInteractionFlags(Qt.NoTextInteraction)
+        target.setWordWrap(True)
+        root.addWidget(target)
+        instruction = QLabel("请手动逐字输入以下确认文本：")
+        root.addWidget(instruction)
+        self.required_label = QLabel(self.confirmation_text)
+        self.required_label.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.required_label.setWordWrap(True)
+        self.required_label.setProperty("muted", True)
+        root.addWidget(self.required_label)
+        self.confirm_input = ConfirmTextLineEdit()
+        self.confirm_input.setAcceptDrops(False)
+        self.confirm_input.textChanged.connect(self._sync_confirm_button)
+        root.addWidget(self.confirm_input)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setProperty("quiet", True)
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.delete_button = QPushButton("永久删除")
+        self.delete_button.setProperty("danger", True)
+        self.delete_button.setEnabled(False)
+        self.delete_button.clicked.connect(self.accept)
+        buttons.addWidget(self.delete_button)
+        root.addLayout(buttons)
+
+    def _sync_confirm_button(self, text: str) -> None:
+        self.delete_button.setEnabled(text == self.confirmation_text)
+
+
+def build_delete_confirmation_text(volume_labels: list[str]) -> str:
+    quoted = "、".join(f"'{str(label)}'" for label in volume_labels)
+    return f"我确认删除{quoted}且删除后无法恢复"
 
 
 class BuildProgressDialog(QDialog):

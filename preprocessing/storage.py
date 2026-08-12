@@ -61,13 +61,15 @@ def load_corpus_result(corpus_name: str, output_dir: Path = PROCESSED_DIR) -> Pr
     if not corpus_dir.exists():
         return None
     manifest = load_manifest(output_dir, corpus_name)
+    documents = [SourceDocumentArtifact(**row) for row in _read_jsonl(corpus_dir / "documents.jsonl")]
     return PreprocessingResult(
         pipeline_version=str(manifest.get("pipeline_version", "unknown")),
         generated_at=str(manifest.get("generated_at", "")),
-        documents=[SourceDocumentArtifact(**row) for row in _read_jsonl(corpus_dir / "documents.jsonl")],
+        documents=documents,
         chapters=[ChapterArtifact(**row) for row in _read_jsonl(corpus_dir / "chapters.jsonl")],
         chunks=[ChunkArtifact(**row) for row in _read_jsonl(corpus_dir / "chunks.jsonl")],
         relations=[RelationArtifact(**row) for row in _read_jsonl(corpus_dir / "relations.jsonl")],
+        volumes=_normalize_volume_records(manifest.get("volumes"), documents),
     )
 
 
@@ -165,6 +167,7 @@ def _write_global_index(output_dir: Path) -> None:
                 "chunk_count": int(payload.get("chunk_count", 0) or 0),
                 "relation_count": int(payload.get("relation_count", 0) or 0),
                 "documents": payload.get("documents", []),
+                "volumes": payload.get("volumes", []),
             }
             corpora.append(corpus_record)
             total_documents += corpus_record["document_count"]
@@ -213,6 +216,11 @@ def _split_result_by_corpus(result: PreprocessingResult) -> dict[str, Preprocess
             chapters=[chapter for doc_id in doc_ids for chapter in chapters_by_doc.get(doc_id, [])],
             chunks=[chunk for doc_id in doc_ids for chunk in chunks_by_doc.get(doc_id, [])],
             relations=[relation for doc_id in doc_ids for relation in relations_by_doc.get(doc_id, [])],
+            volumes=[
+                dict(volume)
+                for volume in result.volumes
+                if str(volume.get("doc_id") or "") in doc_ids
+            ],
         )
     return grouped
 
@@ -224,6 +232,40 @@ def _read_corpus_name(manifest: dict, default_name: str) -> str:
             if isinstance(item, dict) and item.get("corpus_name"):
                 return str(item["corpus_name"])
     return default_name
+
+
+def volume_records_from_documents(documents: list[SourceDocumentArtifact]) -> list[dict]:
+    """Build the canonical, user-orderable file-volume list for one corpus."""
+    records: list[dict] = []
+    for document in documents:
+        metadata = document.metadata if isinstance(document.metadata, dict) else {}
+        volume_id = str(metadata.get("volume_id") or "").strip()
+        label = str(metadata.get("volume_label") or "").strip()
+        try:
+            index = int(metadata.get("volume_index"))
+        except (TypeError, ValueError):
+            continue
+        if not volume_id or not label or index < 1:
+            continue
+        records.append(
+            {
+                "volume_id": volume_id,
+                "volume_label": label,
+                "volume_index": index,
+                "doc_id": document.doc_id,
+                "doc_name": document.doc_name,
+                "relative_path": document.relative_path,
+            }
+        )
+    return sorted(records, key=lambda item: (int(item["volume_index"]), str(item["volume_id"])))
+
+
+def _normalize_volume_records(raw_volumes, documents: list[SourceDocumentArtifact]) -> list[dict]:
+    if isinstance(raw_volumes, list):
+        records = [dict(item) for item in raw_volumes if isinstance(item, dict)]
+        if records:
+            return sorted(records, key=lambda item: int(item.get("volume_index", 0) or 0))
+    return volume_records_from_documents(documents)
 
 
 def _write_json(path: Path, payload: dict) -> None:

@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import time
+import copy
+import tempfile
 from pathlib import Path
 from threading import Event
 from typing import Any, Callable
@@ -25,6 +27,7 @@ from preprocessing import (
     preprocess_files,
 )
 from preprocessing.storage import PROCESSED_DIR
+from preprocessing.storage import corpus_processed_dir, load_aliases, save_aliases, volume_records_from_documents
 from retrieval import (
     CHROMA_COLLECTION_NAME,
     CHROMA_DB_DIR,
@@ -39,6 +42,9 @@ load_project_env()
 
 
 logger = get_logger(__name__)
+
+
+VOLUME_METADATA_KEYS = ("volume_id", "volume_label", "volume_index")
 
 
 def ensure_doc_dir(directory: Path = DOC_DIR) -> Path:
@@ -130,10 +136,14 @@ def build_corpus_vector_db(
 
     doc_dir = ensure_doc_dir(DOC_DIR)
     normalized_paths = [Path(path).resolve() for path in target_files]
+    existing_volume_state = load_corpus_result(corpus_name, PROCESSED_DIR)
+    if existing_volume_state is not None:
+        _normalize_existing_file_volumes(existing_volume_state)
     _emit_progress(progress_callback, 5, f"已准备知识库“{corpus_name}”的 {len(normalized_paths)} 个文件")
     result = preprocess_files(
         normalized_paths,
         base_dir=doc_dir,
+        volume_metadata_by_relative_path=_full_rebuild_volume_plan(existing_volume_state, normalized_paths, doc_dir),
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
         progress_callback=progress_callback,
@@ -182,6 +192,8 @@ def update_corpus_vector_db_incremental(
     normalized_paths = [Path(path).resolve() for path in file_paths]
     _emit_progress(progress_callback, 5, "正在检查文件变化")
     existing = load_corpus_result(corpus_name, PROCESSED_DIR)
+    if existing is not None:
+        _normalize_existing_file_volumes(existing)
     existing_by_relative = {
         str(document.relative_path).replace("\\", "/"): document
         for document in (existing.documents if existing else [])
@@ -211,6 +223,7 @@ def update_corpus_vector_db_incremental(
     result = preprocess_files(
         changed_paths,
         base_dir=doc_dir,
+        volume_metadata_by_relative_path=_incremental_volume_plan(existing, changed_paths, doc_dir),
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
         progress_callback=progress_callback,
@@ -240,6 +253,7 @@ def update_corpus_vector_db_incremental(
         replaced_doc_ids=replaced_doc_ids,
         changed_doc_ids=changed_doc_ids,
     )
+    _apply_volume_plan(merged_result, _merged_volume_plan(existing, result, replaced_doc_ids))
     merged_result = _rebuild_corpus_role_index_from_existing(corpus_name, merged_result)
     documents = [
         artifact_to_document(chunk)
@@ -255,6 +269,7 @@ def update_corpus_vector_db_incremental(
         logger.info("Incremental update removes %d stale chunks after successful upsert.", len(stale_ids))
         _emit_progress(progress_callback, 94, f"正在删除旧 chunks：{len(stale_ids)} 条")
         vector_db.delete(ids=stale_ids)
+    _update_vector_metadata_from_result(vector_db, merged_result)
     ensure_processed_dir(PROCESSED_DIR)
     _emit_progress(progress_callback, 97, "正在保存增量结果")
     persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
@@ -330,6 +345,135 @@ def _quick_load_text(path: Path, base_dir: Path) -> dict[str, str]:
     }
 
 
+def _full_rebuild_volume_plan(
+    existing: PreprocessingResult | None,
+    file_paths: list[Path],
+    base_dir: Path,
+) -> dict[str, dict[str, object]]:
+    """Preserve manual order on rebuild; otherwise use the caller's file picker order."""
+    existing_by_relative = {
+        str(document.relative_path).replace("\\", "/"): document
+        for document in (existing.documents if existing else [])
+    }
+    next_index = max(
+        (int(document.metadata.get("volume_index", 0) or 0) for document in existing_by_relative.values()),
+        default=0,
+    ) + 1
+    plan: dict[str, dict[str, object]] = {}
+    for index, path in enumerate(file_paths, start=1):
+        relative_path = _relative_path(path, base_dir)
+        old_document = existing_by_relative.get(relative_path)
+        if old_document is None:
+            plan[relative_path] = {"volume_index": next_index if existing else index}
+            next_index += 1
+            continue
+        metadata = old_document.metadata if isinstance(old_document.metadata, dict) else {}
+        plan[relative_path] = {
+            "volume_id": str(metadata.get("volume_id") or old_document.doc_id),
+            "volume_index": int(metadata.get("volume_index", index) or index),
+        }
+    return plan
+
+
+def _relative_path(path: Path, base_dir: Path) -> str:
+    try:
+        return str(path.relative_to(base_dir)).replace("\\", "/")
+    except ValueError:
+        return path.name
+
+
+def _incremental_volume_plan(
+    existing: PreprocessingResult | None,
+    changed_paths: list[Path],
+    base_dir: Path,
+) -> dict[str, dict[str, object]]:
+    existing_by_relative = {
+        str(document.relative_path).replace("\\", "/"): document
+        for document in (existing.documents if existing else [])
+    }
+    next_index = max(
+        (
+            int(document.metadata.get("volume_index", 0) or 0)
+            for document in (existing.documents if existing else [])
+        ),
+        default=0,
+    ) + 1
+    plan: dict[str, dict[str, object]] = {}
+    for path in changed_paths:
+        relative_path = _quick_load_text(path, base_dir)["relative_path"]
+        old_document = existing_by_relative.get(relative_path)
+        if old_document is not None:
+            metadata = old_document.metadata if isinstance(old_document.metadata, dict) else {}
+            plan[relative_path] = {
+                "volume_id": str(metadata.get("volume_id") or old_document.doc_id),
+                "volume_index": int(metadata.get("volume_index", next_index) or next_index),
+            }
+        else:
+            plan[relative_path] = {"volume_index": next_index}
+            next_index += 1
+    return plan
+
+
+def _normalize_existing_file_volumes(result: PreprocessingResult) -> None:
+    """Upgrade legacy processed files to file volumes before an incremental change."""
+    existing = _canonical_file_volumes(result)
+    by_doc_id = {str(volume["doc_id"]): dict(volume) for volume in existing}
+    next_index = len(by_doc_id) + 1
+    for document in result.documents:
+        if document.doc_id in by_doc_id:
+            continue
+        metadata = document.metadata if isinstance(document.metadata, dict) else {}
+        by_doc_id[document.doc_id] = {
+            "volume_id": str(metadata.get("volume_id") or document.doc_id),
+            "volume_label": Path(document.doc_name).stem or document.doc_name,
+            "volume_index": next_index,
+            "doc_id": document.doc_id,
+            "doc_name": document.doc_name,
+            "relative_path": document.relative_path,
+        }
+        next_index += 1
+    ordered = sorted(by_doc_id.values(), key=lambda item: int(item["volume_index"]))
+    for index, volume in enumerate(ordered, start=1):
+        volume["volume_index"] = index
+    _apply_volume_plan(result, ordered)
+
+
+def _merged_volume_plan(
+    existing: PreprocessingResult | None,
+    incoming: PreprocessingResult,
+    replaced_doc_ids: set[str],
+) -> list[dict]:
+    existing_documents = [
+        document
+        for document in (existing.documents if existing else [])
+        if document.doc_id not in replaced_doc_ids
+    ]
+    return volume_records_from_documents([*existing_documents, *incoming.documents])
+
+
+def _apply_volume_plan(result: PreprocessingResult, volumes: list[dict]) -> None:
+    by_doc_id = {str(volume["doc_id"]): dict(volume) for volume in volumes}
+    for document in result.documents:
+        volume = by_doc_id.get(document.doc_id)
+        if volume:
+            document.metadata.update(_volume_metadata(volume))
+    for chapter in result.chapters:
+        volume = by_doc_id.get(chapter.doc_id)
+        if volume:
+            chapter.metadata.update(_volume_metadata(volume))
+    for chunk in result.chunks:
+        if chunk.metadata.get("is_synthetic_role_index"):
+            continue
+        volume = by_doc_id.get(chunk.doc_id)
+        if volume:
+            chunk.metadata.update(_volume_metadata(volume))
+    result.volumes = sorted((dict(volume) for volume in volumes), key=lambda item: int(item["volume_index"]))
+
+
+def _volume_metadata(volume: dict) -> dict[str, object]:
+    return {key: volume[key] for key in VOLUME_METADATA_KEYS if key in volume}
+
+
 def _merge_corpus_results(
     *,
     corpus_name: str,
@@ -364,7 +508,312 @@ def _merge_corpus_results(
         chapters=chapters,
         chunks=chunks,
         relations=relations,
+        volumes=[*existing.volumes, *incoming.volumes],
     )
+
+
+def reorder_corpus_volumes(
+    corpus_name: str,
+    volume_ids: list[str],
+    *,
+    db_path: str = CHROMA_DB_DIR,
+    vector_db=None,
+) -> list[dict]:
+    """Persist a user supplied file-volume order without creating embeddings."""
+    result = _require_file_volume_result(corpus_name)
+    current = _canonical_file_volumes(result)
+    requested = [str(volume_id).strip() for volume_id in volume_ids]
+    if len(requested) != len(current) or len(set(requested)) != len(requested):
+        raise ValueError("The requested volume order must include every file volume exactly once.")
+    by_id = {str(volume["volume_id"]): volume for volume in current}
+    if set(requested) != set(by_id):
+        raise ValueError("The requested volume order does not match the corpus file volumes.")
+
+    ordered = [{**by_id[volume_id], "volume_index": index} for index, volume_id in enumerate(requested, start=1)]
+    _mutate_corpus_volumes(
+        corpus_name,
+        result,
+        ordered_volumes=ordered,
+        deleted_volume_ids=set(),
+        db_path=db_path,
+        vector_db=vector_db,
+    )
+    return ordered
+
+
+def delete_corpus_volumes(
+    corpus_name: str,
+    volume_ids: list[str],
+    *,
+    db_path: str = CHROMA_DB_DIR,
+    vector_db=None,
+) -> dict[str, object]:
+    """Delete complete file volumes atomically, including artifacts and existing vectors."""
+    result = _require_file_volume_result(corpus_name)
+    current = _canonical_file_volumes(result)
+    requested = {str(volume_id).strip() for volume_id in volume_ids if str(volume_id).strip()}
+    by_id = {str(volume["volume_id"]): volume for volume in current}
+    if not requested:
+        raise ValueError("Select at least one file volume to delete.")
+    if not requested.issubset(by_id):
+        raise ValueError("One or more selected items are not deletable file volumes.")
+
+    remaining = [volume for volume in current if str(volume["volume_id"]) not in requested]
+    ordered = [{**volume, "volume_index": index} for index, volume in enumerate(remaining, start=1)]
+    deleted = [by_id[volume_id] for volume_id in volume_ids if volume_id in by_id]
+    _mutate_corpus_volumes(
+        corpus_name,
+        result,
+        ordered_volumes=ordered,
+        deleted_volume_ids=requested,
+        db_path=db_path,
+        vector_db=vector_db,
+    )
+    return {
+        "deleted_volumes": deleted,
+        "remaining_volumes": ordered,
+        "deleted_count": len(deleted),
+    }
+
+
+def _require_file_volume_result(corpus_name: str) -> PreprocessingResult:
+    result = load_corpus_result(corpus_name, PROCESSED_DIR)
+    if result is None:
+        raise ValueError(f"Processed corpus '{corpus_name}' does not exist.")
+    if not _canonical_file_volumes(result):
+        raise ValueError(f"Corpus '{corpus_name}' has no managed file volumes.")
+    return result
+
+
+def _canonical_file_volumes(result: PreprocessingResult) -> list[dict]:
+    records = result.volumes or volume_records_from_documents(result.documents)
+    valid: list[dict] = []
+    seen: set[str] = set()
+    for volume in records:
+        volume_id = str(volume.get("volume_id") or "").strip()
+        label = str(volume.get("volume_label") or "").strip()
+        doc_id = str(volume.get("doc_id") or "").strip()
+        if not volume_id or not label or not doc_id or volume_id in seen:
+            continue
+        seen.add(volume_id)
+        valid.append(dict(volume))
+    return sorted(valid, key=lambda item: int(item.get("volume_index", 0) or 0))
+
+
+def _mutate_corpus_volumes(
+    corpus_name: str,
+    original: PreprocessingResult,
+    *,
+    ordered_volumes: list[dict],
+    deleted_volume_ids: set[str],
+    db_path: str,
+    vector_db,
+) -> None:
+    before = copy.deepcopy(original)
+    deleted_doc_ids = {
+        str(volume["doc_id"])
+        for volume in _canonical_file_volumes(before)
+        if str(volume["volume_id"]) in deleted_volume_ids
+    }
+    after = _remove_volume_documents(copy.deepcopy(before), deleted_doc_ids, deleted_volume_ids)
+    _apply_volume_plan(after, ordered_volumes)
+    _apply_role_volume_order(after, ordered_volumes)
+    _verify_volume_mutation_sources(corpus_name, before, deleted_doc_ids)
+
+    owns_db = vector_db is None
+    db = vector_db or _load_or_create_vector_db(Path(db_path))
+    transaction_dir = _create_volume_transaction_backup(corpus_name)
+    aliases_before = copy.deepcopy(load_aliases(PROCESSED_DIR))
+    payload_before = _snapshot_corpus_vectors(db, corpus_name)
+    before_ids = {chunk.chunk_id for chunk in before.chunks}
+    vector_ids = set(payload_before["ids"])
+    if before_ids != vector_ids:
+        if owns_db:
+            _close_vector_db(db)
+        raise RuntimeError(
+            f"Cannot change volumes because processed/Chroma IDs differ: "
+            f"processed={len(before_ids)}, vectors={len(vector_ids)}."
+        )
+
+    deleted_chunk_ids = sorted(before_ids - {chunk.chunk_id for chunk in after.chunks})
+    try:
+        _update_vector_metadata_from_result(db, after)
+        if deleted_chunk_ids:
+            db.delete(ids=deleted_chunk_ids)
+        persist_corpus_result(corpus_name, after, output_dir=PROCESSED_DIR)
+        _remove_explicit_document_aliases(corpus_name, deleted_doc_ids, aliases_before)
+        _delete_source_documents(corpus_name, before, deleted_doc_ids)
+    except Exception:
+        logger.exception("Volume mutation failed; restoring corpus '%s'.", corpus_name)
+        _restore_corpus_vectors(db, corpus_name, payload_before)
+        persist_corpus_result(corpus_name, before, output_dir=PROCESSED_DIR)
+        save_aliases(aliases_before, PROCESSED_DIR)
+        _restore_volume_transaction_sources(corpus_name, transaction_dir)
+        raise
+    finally:
+        if owns_db:
+            _close_vector_db(db)
+
+
+def _remove_volume_documents(
+    result: PreprocessingResult,
+    deleted_doc_ids: set[str],
+    deleted_volume_ids: set[str],
+) -> PreprocessingResult:
+    result.documents = [item for item in result.documents if item.doc_id not in deleted_doc_ids]
+    result.chapters = [item for item in result.chapters if item.doc_id not in deleted_doc_ids]
+    result.relations = [item for item in result.relations if item.doc_id not in deleted_doc_ids]
+    deleted_chunk_ids = {
+        item.chunk_id
+        for item in result.chunks
+        if item.doc_id in deleted_doc_ids
+        or str(item.metadata.get("volume_id") or "") in deleted_volume_ids
+    }
+    result.chunks = [
+        item
+        for item in result.chunks
+        if item.doc_id not in deleted_doc_ids
+        and str(item.metadata.get("volume_id") or "") not in deleted_volume_ids
+        and not (
+            item.metadata.get("is_synthetic_role_index")
+            and deleted_chunk_ids.intersection(str(chunk_id) for chunk_id in item.metadata.get("source_chunk_ids", []) or [])
+        )
+    ]
+    result.volumes = [
+        dict(volume)
+        for volume in result.volumes
+        if str(volume.get("volume_id") or "") not in deleted_volume_ids
+    ]
+    return result
+
+
+def _apply_role_volume_order(result: PreprocessingResult, volumes: list[dict]) -> None:
+    by_id = {str(volume["volume_id"]): volume for volume in volumes}
+    for chunk in result.chunks:
+        if not chunk.metadata.get("is_synthetic_role_index"):
+            continue
+        volume = by_id.get(str(chunk.metadata.get("volume_id") or ""))
+        if volume:
+            chunk.metadata.update(_volume_metadata(volume))
+
+
+def _snapshot_corpus_vectors(vector_db, corpus_name: str) -> dict[str, list]:
+    payload = vector_db._collection.get(
+        where={"corpus_name": corpus_name},
+        include=["documents", "metadatas", "embeddings"],
+    )
+    embeddings = payload.get("embeddings", []) if isinstance(payload, dict) else []
+    if hasattr(embeddings, "tolist"):
+        embeddings = embeddings.tolist()
+    return {
+        "ids": list(payload.get("ids", []) if isinstance(payload, dict) else []),
+        "documents": list(payload.get("documents", []) if isinstance(payload, dict) else []),
+        "metadatas": [dict(item or {}) for item in (payload.get("metadatas", []) if isinstance(payload, dict) else [])],
+        "embeddings": list(embeddings or []),
+    }
+
+
+def _update_vector_metadata_from_result(vector_db, result: PreprocessingResult, *, batch_size: int = 200) -> None:
+    metadata_by_id = {
+        chunk.chunk_id: _sanitize_metadata_for_chroma(chunk_to_payload(chunk)[1])
+        for chunk in result.chunks
+    }
+    ids = list(metadata_by_id)
+    for start in range(0, len(ids), batch_size):
+        batch_ids = ids[start : start + batch_size]
+        vector_db._collection.update(
+            ids=batch_ids,
+            metadatas=[metadata_by_id[chunk_id] for chunk_id in batch_ids],
+        )
+
+
+def _restore_corpus_vectors(vector_db, corpus_name: str, payload: dict[str, list]) -> None:
+    existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+    ids = list(existing.get("ids", []) if isinstance(existing, dict) else [])
+    if ids:
+        vector_db.delete(ids=ids)
+    if payload["ids"]:
+        vector_db._collection.upsert(
+            ids=payload["ids"],
+            documents=payload["documents"],
+            metadatas=payload["metadatas"],
+            embeddings=payload["embeddings"],
+        )
+
+
+def _create_volume_transaction_backup(corpus_name: str) -> Path:
+    root = ensure_processed_dir(PROCESSED_DIR) / ".volume_transactions"
+    root.mkdir(parents=True, exist_ok=True)
+    transaction_dir = Path(tempfile.mkdtemp(prefix=f"{corpus_name}_", dir=root))
+    source_processed = corpus_processed_dir(corpus_name, PROCESSED_DIR)
+    if source_processed.exists():
+        shutil.copytree(source_processed, transaction_dir / "processed")
+    source_docs = DOC_DIR / corpus_name
+    if source_docs.exists():
+        shutil.copytree(source_docs, transaction_dir / "docs")
+    return transaction_dir
+
+
+def _restore_volume_transaction_sources(corpus_name: str, transaction_dir: Path) -> None:
+    backup_processed = transaction_dir / "processed"
+    current_processed = corpus_processed_dir(corpus_name, PROCESSED_DIR)
+    if backup_processed.exists():
+        if current_processed.exists():
+            shutil.rmtree(current_processed)
+        shutil.copytree(backup_processed, current_processed)
+    backup_docs = transaction_dir / "docs"
+    current_docs = DOC_DIR / corpus_name
+    if backup_docs.exists():
+        if current_docs.exists():
+            shutil.rmtree(current_docs)
+        shutil.copytree(backup_docs, current_docs)
+
+
+def _delete_source_documents(corpus_name: str, result: PreprocessingResult, deleted_doc_ids: set[str]) -> None:
+    for document in result.documents:
+        if document.doc_id not in deleted_doc_ids:
+            continue
+        candidate = DOC_DIR / Path(document.relative_path)
+        corpus_root = (DOC_DIR / corpus_name).resolve()
+        try:
+            candidate.resolve().relative_to(corpus_root)
+        except ValueError as exc:
+            raise RuntimeError(f"Refusing to delete a source outside corpus '{corpus_name}'.") from exc
+        if candidate.exists():
+            candidate.unlink()
+
+
+def _verify_volume_mutation_sources(corpus_name: str, result: PreprocessingResult, deleted_doc_ids: set[str]) -> None:
+    corpus_root = (DOC_DIR / corpus_name).resolve()
+    for document in result.documents:
+        if document.doc_id not in deleted_doc_ids:
+            continue
+        candidate = DOC_DIR / Path(document.relative_path)
+        try:
+            candidate.resolve().relative_to(corpus_root)
+        except ValueError as exc:
+            raise RuntimeError(f"Refusing to delete a source outside corpus '{corpus_name}'.") from exc
+        if not candidate.is_file():
+            raise RuntimeError(f"Cannot delete volume because its source document is missing: {candidate}")
+
+
+def _remove_explicit_document_aliases(
+    corpus_name: str,
+    deleted_doc_ids: set[str],
+    aliases_before: dict,
+) -> None:
+    aliases = copy.deepcopy(aliases_before)
+    kept: list[dict] = []
+    for item in aliases.get(corpus_name, []) or []:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        owner = str(item.get("doc_id") or "").strip()
+        if owner and owner in deleted_doc_ids:
+            continue
+        kept.append(item)
+    aliases[corpus_name] = kept
+    save_aliases(aliases, PROCESSED_DIR)
 
 
 def _rebuild_corpus_role_index_from_existing(corpus_name: str, result: PreprocessingResult) -> PreprocessingResult:
@@ -373,21 +822,22 @@ def _rebuild_corpus_role_index_from_existing(corpus_name: str, result: Preproces
         return result
     max_index = max((chunk.chunk_index for chunk in source_chunks), default=0) + 1
     role_chunks: list[ChunkArtifact] = []
-    role_chunks.append(_make_role_index_chunk(corpus_name, "全文", None, source_chunks, max_index))
+    role_chunks.append(_make_role_index_chunk(corpus_name, "全文", None, None, source_chunks, max_index))
     max_index += 1
-    by_volume: dict[tuple[str, int], list[ChunkArtifact]] = {}
+    by_volume: dict[tuple[str, str, int], list[ChunkArtifact]] = {}
     for chunk in source_chunks:
         label = str(chunk.metadata.get("volume_label") or "").strip()
+        volume_id = str(chunk.metadata.get("volume_id") or "").strip()
         index = chunk.metadata.get("volume_index")
-        if not label or index is None:
+        if not label or not volume_id or index is None:
             continue
         try:
-            key = (label, int(index))
+            key = (volume_id, label, int(index))
         except Exception:
             continue
         by_volume.setdefault(key, []).append(chunk)
-    for (label, index), chunks in sorted(by_volume.items(), key=lambda item: item[0][1]):
-        role_chunks.append(_make_role_index_chunk(corpus_name, label, index, chunks, max_index))
+    for (volume_id, label, index), chunks in sorted(by_volume.items(), key=lambda item: item[0][2]):
+        role_chunks.append(_make_role_index_chunk(corpus_name, label, index, volume_id, chunks, max_index))
         max_index += 1
     result.chunks = source_chunks + [chunk for chunk in role_chunks if chunk is not None]
     return result
@@ -397,6 +847,7 @@ def _make_role_index_chunk(
     corpus_name: str,
     scope_label: str,
     volume_index: int | None,
+    volume_id: str | None,
     source_chunks: list[ChunkArtifact],
     chunk_index: int,
 ) -> ChunkArtifact:
@@ -458,6 +909,7 @@ def _make_role_index_chunk(
     if volume_index is not None:
         metadata["volume_label"] = scope_label
         metadata["volume_index"] = volume_index
+        metadata["volume_id"] = volume_id
     return ChunkArtifact(
         chunk_id=chunk_id,
         doc_id=doc_id,

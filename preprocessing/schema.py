@@ -94,6 +94,7 @@ class PreprocessingResult:
     chapters: list[ChapterArtifact]
     chunks: list[ChunkArtifact]
     relations: list[RelationArtifact]
+    volumes: list[dict[str, Any]] = field(default_factory=list)
 
     def build_manifest(self) -> dict[str, Any]:
         return {
@@ -103,6 +104,7 @@ class PreprocessingResult:
             "chapter_count": len(self.chapters),
             "chunk_count": len(self.chunks),
             "relation_count": len(self.relations),
+            "volumes": self.volumes,
             "documents": [
                 {
                     "doc_id": item.doc_id,
@@ -113,6 +115,9 @@ class PreprocessingResult:
                     "normalized_sha1": item.normalized_sha1,
                     "chapter_count": item.chapter_count,
                     "chunk_count": item.chunk_count,
+                    "volume_id": item.metadata.get("volume_id"),
+                    "volume_label": item.metadata.get("volume_label"),
+                    "volume_index": item.metadata.get("volume_index"),
                 }
                 for item in self.documents
             ],

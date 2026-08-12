@@ -41,7 +41,7 @@ def test_debug_panel_setting_defaults_to_hidden(monkeypatch) -> None:
     monkeypatch.delenv("RAG_PREPROCESS_ALLOW_FALLBACK", raising=False)
 
     assert app_services.load_runtime_settings()["STORYRAG_SHOW_DEBUG_PANEL"] == "0"
-    assert app_services.load_runtime_settings()["RAG_TOP_K"] == "3"
+    assert app_services.load_runtime_settings()["RAG_TOP_K"] == str(app_services.DEFAULT_TOP_K)
     assert app_services.load_runtime_settings()["RAG_PREPROCESS_ALLOW_FALLBACK"] == "false"
 
 
@@ -58,7 +58,7 @@ def test_top_k_setting_is_validated_and_applied(tmp_path, monkeypatch) -> None:
     assert "RAG_TOP_K=10" in env_path.read_text(encoding="utf-8")
 
     app_services.save_runtime_settings({"RAG_TOP_K": "not-a-number"})
-    assert "RAG_TOP_K=3" in env_path.read_text(encoding="utf-8")
+    assert f"RAG_TOP_K={app_services.DEFAULT_TOP_K}" in env_path.read_text(encoding="utf-8")
 
 
 def test_save_runtime_settings_persists_debug_panel_flag(tmp_path, monkeypatch) -> None:

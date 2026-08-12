@@ -8,6 +8,19 @@ import pytest
 import app_services
 
 
+class _FakeCollection:
+    def __init__(self, payloads: dict[str, dict]) -> None:
+        self.payloads = payloads
+
+    def get(self, *, where: dict, include: list[str]) -> dict:
+        return self.payloads.get(str(where.get("corpus_name", "")), {"ids": []})
+
+
+class _FakeDb:
+    def __init__(self, payloads: dict[str, dict]) -> None:
+        self._collection = _FakeCollection(payloads)
+
+
 def _write_package(zip_path, manifest: dict) -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(app_services.PACKAGE_MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False))
@@ -52,3 +65,114 @@ def test_import_knowledge_package_rejects_embedding_model_mismatch(tmp_path, mon
 
     with pytest.raises(ValueError, match="Embedding model mismatch"):
         app_services.import_knowledge_package(package_path)
+
+
+def test_validate_vector_counts_rejects_missing_vectors() -> None:
+    vector_db = _FakeDb({"基地": {"ids": ["chunk-1"]}})
+
+    with pytest.raises(ValueError, match=r"基地: processed=2, vectors=1"):
+        app_services._validate_vector_counts(
+            vector_db,
+            [{"corpus_name": "基地", "chunk_count": 2}],
+            source_label="Knowledge package",
+        )
+
+
+def test_export_rejects_incomplete_workspace_and_closes_db(tmp_path, monkeypatch) -> None:
+    db_dir = tmp_path / "chroma_db"
+    db_dir.mkdir()
+    target = tmp_path / "package.zip"
+    vector_db = _FakeDb({"基地": {"ids": []}})
+    closed = []
+    corpus = {"corpus_name": "基地", "storage_name": "基地", "chunk_count": 2}
+
+    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(db_dir))
+    monkeypatch.setattr(app_services, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
+    monkeypatch.setattr(app_services, "_selected_corpora_for_package", lambda _: [corpus])
+    monkeypatch.setattr(app_services, "load_vector_db", lambda: vector_db)
+    monkeypatch.setattr(app_services, "_close_vector_db", closed.append)
+
+    with pytest.raises(ValueError, match="Current workspace is incomplete"):
+        app_services.export_knowledge_package(target)
+
+    assert closed == [vector_db]
+    assert not target.exists()
+
+
+def test_import_preflight_failure_does_not_open_local_db(tmp_path, monkeypatch) -> None:
+    package_path = tmp_path / "package.zip"
+    corpus = {"corpus_name": "基地", "storage_name": "基地", "chunk_count": 2}
+    _write_package(
+        package_path,
+        {
+            "package_type": app_services.PACKAGE_TYPE,
+            "package_version": app_services.PACKAGE_VERSION,
+            "embedding_model": str(app_services.COLLECTION_METADATA.get("embedding_model", "")),
+            "corpora": [corpus],
+        },
+    )
+
+    monkeypatch.setattr(
+        app_services,
+        "inspect_knowledge_package",
+        lambda _: {
+            "corpora": [corpus],
+            "conflicts": [],
+            "embedding_model": str(app_services.COLLECTION_METADATA.get("embedding_model", "")),
+            "local_embedding_model": str(app_services.COLLECTION_METADATA.get("embedding_model", "")),
+        },
+    )
+    monkeypatch.setattr(app_services, "_validate_imported_artifacts", lambda *_: None)
+    monkeypatch.setattr(
+        app_services,
+        "_load_validated_import_payloads",
+        lambda *_: (_ for _ in ()).throw(ValueError("missing vectors")),
+    )
+    monkeypatch.setattr(
+        app_services,
+        "load_vector_db",
+        lambda: (_ for _ in ()).throw(AssertionError("local DB must not open before preflight")),
+    )
+
+    with pytest.raises(ValueError, match="missing vectors"):
+        app_services.import_knowledge_package(package_path)
+
+
+def test_imported_vector_db_is_closed_when_validation_fails(tmp_path, monkeypatch) -> None:
+    imported_dir = tmp_path / "chroma_db"
+    imported_dir.mkdir()
+    vector_db = _FakeDb({"基地": {"ids": ["chunk-1"]}})
+    closed = []
+
+    monkeypatch.setattr(app_services, "load_vector_db", lambda _: vector_db)
+    monkeypatch.setattr(app_services, "_close_vector_db", closed.append)
+
+    with pytest.raises(ValueError, match="Knowledge package is incomplete"):
+        app_services._load_validated_import_payloads(
+            imported_dir,
+            [{"corpus_name": "基地", "chunk_count": 2}],
+        )
+
+    assert closed == [vector_db]
+
+
+def test_validate_imported_artifacts_rejects_chunk_count_mismatch(tmp_path) -> None:
+    chunks_dir = tmp_path / "processed" / app_services.CORPORA_DIRNAME / "基地"
+    chunks_dir.mkdir(parents=True)
+    (chunks_dir / "chunks.jsonl").write_text('{"chunk_id":"chunk-1"}\n', encoding="utf-8")
+    source_dir = tmp_path / "docs" / "基地"
+    source_dir.mkdir(parents=True)
+    (source_dir / "基地.txt").write_text("text", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"manifest=2, chunks.jsonl=1"):
+        app_services._validate_imported_artifacts(
+            tmp_path,
+            [
+                {
+                    "corpus_name": "基地",
+                    "storage_name": "基地",
+                    "chunk_count": 2,
+                    "documents": [{"relative_path": "基地/基地.txt"}],
+                }
+            ],
+        )

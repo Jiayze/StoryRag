@@ -21,8 +21,11 @@ from knowledge_base import (
     get_corpus_txt_files,
     list_available_corpora,
     rebuild_existing_corpus,
+    delete_corpus_volumes,
+    reorder_corpus_volumes,
     update_corpus_vector_db_incremental,
 )
+from knowledge_base.service import _close_vector_db
 from llm import create_deepseek_client, ensure_embedding_key, list_compatible_models, normalize_deepseek_model
 from preprocessing.storage import (
     CORPORA_DIRNAME,
@@ -123,7 +126,7 @@ def rebuild_knowledge_base_from_local_files(
     _emit_progress(progress_callback, 4, f"已复制 {len(saved_paths)} 个文件，开始构建向量库")
     build_corpus_vector_db(
         corpus_name,
-        file_paths=get_corpus_txt_files(corpus_name, DOC_DIR),
+        file_paths=saved_paths,
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
@@ -294,6 +297,35 @@ def load_search_scope_catalog() -> dict[str, dict[str, Any]]:
 
 def _load_corpus_volumes(corpus_name: str, storage_name: str | None = None) -> list[dict[str, Any]]:
     safe_name = storage_name or sanitize_corpus_name(corpus_name)
+    manifest_path = PROCESSED_DIR / CORPORA_DIRNAME / safe_name / "manifest.json"
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            managed = manifest.get("volumes")
+            if isinstance(managed, list) and managed:
+                chunk_counts: dict[str, int] = {}
+                chunks_path = manifest_path.with_name("chunks.jsonl")
+                if chunks_path.exists():
+                    for line in chunks_path.read_text(encoding="utf-8").splitlines():
+                        if not line.strip():
+                            continue
+                        row = json.loads(line)
+                        metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+                        volume_id = str(metadata.get("volume_id") or "").strip()
+                        if volume_id:
+                            chunk_counts[volume_id] = chunk_counts.get(volume_id, 0) + 1
+                return [
+                    {
+                        "volume_id": str(volume.get("volume_id") or ""),
+                        "volume_label": str(volume.get("volume_label") or ""),
+                        "volume_index": int(volume.get("volume_index", 0) or 0),
+                        "chunk_count": chunk_counts.get(str(volume.get("volume_id") or ""), 0),
+                    }
+                    for volume in sorted(managed, key=lambda item: int(item.get("volume_index", 0) or 0))
+                    if str(volume.get("volume_id") or "").strip()
+                ]
+        except Exception:
+            logger.warning("Unable to read managed volumes for corpus '%s'.", corpus_name, exc_info=True)
     chunks_path = PROCESSED_DIR / CORPORA_DIRNAME / safe_name / "chunks.jsonl"
     volumes: dict[int, dict[str, Any]] = {}
     unlabeled_count = 0
@@ -326,6 +358,14 @@ def _load_corpus_volumes(corpus_name: str, storage_name: str | None = None) -> l
     if unlabeled_count:
         result.append({"volume_index": None, "volume_label": "未标卷内容", "chunk_count": unlabeled_count})
     return result
+
+
+def reorder_file_volumes(corpus_name: str, volume_ids: list[str]) -> list[dict[str, Any]]:
+    return reorder_corpus_volumes(corpus_name, volume_ids)
+
+
+def delete_file_volumes(corpus_name: str, volume_ids: list[str]) -> dict[str, Any]:
+    return delete_corpus_volumes(corpus_name, volume_ids)
 
 
 def load_workspace_snapshot() -> dict[str, Any]:
@@ -478,6 +518,12 @@ def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str
     if not Path(CHROMA_DB_DIR).exists():
         raise ValueError("Chroma DB directory does not exist. Build the knowledge base first.")
 
+    vector_db = load_vector_db()
+    try:
+        vector_counts = _validate_vector_counts(vector_db, corpora, source_label="Current workspace")
+    finally:
+        _close_vector_db(vector_db)
+
     package_manifest = {
         "package_type": PACKAGE_TYPE,
         "package_version": PACKAGE_VERSION,
@@ -496,6 +542,7 @@ def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str
             "chunk_count": sum(int(item.get("chunk_count", 0) or 0) for item in corpora),
             "relation_count": sum(int(item.get("relation_count", 0) or 0) for item in corpora),
             "global_chunk_count": int(manifest.get("chunk_count", 0) or 0),
+            "vector_count": sum(vector_counts.values()),
         },
     }
 
@@ -558,15 +605,35 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
         if not corpus_names:
             raise ValueError("Package contains no valid corpora.")
 
+        _validate_imported_artifacts(temp_dir, corpora)
+        imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
         local_db = load_vector_db()
-        for corpus_name in corpus_names:
-            _delete_local_corpus(local_db, corpus_name)
+        rollback_dir = temp_dir / "rollback"
+        rollback_dir.mkdir(parents=True, exist_ok=True)
+        rollback_payloads = _snapshot_local_corpora(local_db, corpus_names, rollback_dir)
+        aliases_before = load_aliases(PROCESSED_DIR)
+        try:
+            for corpus_name in corpus_names:
+                _delete_local_corpus(local_db, corpus_name)
 
-        _copy_imported_docs(temp_dir, corpus_names)
-        _copy_imported_processed(temp_dir, corpora)
-        _merge_imported_aliases(temp_dir, corpus_names)
-        _import_chroma_corpora(temp_dir / "chroma_db", local_db, corpus_names)
-        _rewrite_global_processed_manifest()
+            _upsert_chroma_payloads(local_db, imported_payloads)
+            _copy_imported_docs(temp_dir, corpus_names)
+            _copy_imported_processed(temp_dir, corpora)
+            _merge_imported_aliases(temp_dir, corpus_names)
+            _rewrite_global_processed_manifest()
+            _validate_vector_counts(local_db, corpora, source_label="Imported workspace")
+        except Exception:
+            logger.exception("Knowledge package import failed; rolling back local corpora.")
+            _restore_local_corpora(
+                local_db,
+                corpus_names,
+                rollback_dir,
+                rollback_payloads,
+                aliases_before,
+            )
+            raise
+        finally:
+            _close_vector_db(local_db)
 
     return {"corpus_names": corpus_names, "corpus_count": len(corpus_names), "conflicts": conflicts}
 
@@ -640,6 +707,189 @@ def _read_package_manifest(zip_path: Path) -> dict[str, Any]:
     return payload
 
 
+def _expected_chunk_count(corpus: dict[str, Any]) -> int:
+    corpus_name = str(corpus.get("corpus_name", "")).strip() or "<unnamed>"
+    try:
+        count = int(corpus.get("chunk_count", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid chunk_count for corpus '{corpus_name}'.") from exc
+    if count <= 0:
+        raise ValueError(f"Corpus '{corpus_name}' has no processed chunks.")
+    return count
+
+
+def _validate_vector_counts(vector_db, corpora: list[dict[str, Any]], *, source_label: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    mismatches: list[str] = []
+    for corpus in corpora:
+        corpus_name = str(corpus.get("corpus_name", "")).strip()
+        if not corpus_name:
+            mismatches.append("<unnamed>: missing corpus_name")
+            continue
+        expected = _expected_chunk_count(corpus)
+        payload = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+        actual = len(payload.get("ids", []) if isinstance(payload, dict) else [])
+        counts[corpus_name] = actual
+        if actual != expected:
+            mismatches.append(f"{corpus_name}: processed={expected}, vectors={actual}")
+    if mismatches:
+        raise ValueError(f"{source_label} is incomplete: " + "; ".join(mismatches))
+    return counts
+
+
+def _load_validated_import_payloads(
+    imported_chroma_dir: Path,
+    corpora: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    if not imported_chroma_dir.exists():
+        raise ValueError("Package does not contain chroma_db.")
+    imported_db = load_vector_db(str(imported_chroma_dir))
+    payloads: dict[str, dict[str, Any]] = {}
+    try:
+        _validate_vector_counts(imported_db, corpora, source_label="Knowledge package")
+        for corpus in corpora:
+            corpus_name = str(corpus.get("corpus_name", "")).strip()
+            expected = _expected_chunk_count(corpus)
+            payload = imported_db._collection.get(
+                where={"corpus_name": corpus_name},
+                include=["documents", "metadatas", "embeddings"],
+            )
+            normalized = _normalize_chroma_payload(payload)
+            lengths = {
+                "ids": len(normalized["ids"]),
+                "documents": len(normalized["documents"]),
+                "metadatas": len(normalized["metadatas"]),
+                "embeddings": len(normalized["embeddings"]),
+            }
+            if any(count != expected for count in lengths.values()):
+                details = ", ".join(f"{key}={value}" for key, value in lengths.items())
+                raise ValueError(
+                    f"Knowledge package corpus '{corpus_name}' is incomplete: "
+                    f"expected={expected}, {details}."
+                )
+            payloads[corpus_name] = normalized
+    finally:
+        _close_vector_db(imported_db)
+    return payloads
+
+
+def _normalize_chroma_payload(payload: dict[str, Any] | None) -> dict[str, list[Any]]:
+    source = payload if isinstance(payload, dict) else {}
+    embeddings = source.get("embeddings", None)
+    if hasattr(embeddings, "tolist"):
+        embeddings = embeddings.tolist()
+    return {
+        "ids": list(source.get("ids", []) or []),
+        "documents": list(source.get("documents", []) or []),
+        "metadatas": list(source.get("metadatas", []) or []),
+        "embeddings": list(embeddings or []),
+    }
+
+
+def _validate_imported_artifacts(temp_dir: Path, corpora: list[dict[str, Any]]) -> None:
+    imported_docs = temp_dir / "docs"
+    imported_processed = temp_dir / "processed" / CORPORA_DIRNAME
+    problems: list[str] = []
+    for corpus in corpora:
+        corpus_name = str(corpus.get("corpus_name", "")).strip()
+        storage_name = str(corpus.get("storage_name") or sanitize_corpus_name(corpus_name))
+        expected = _expected_chunk_count(corpus)
+        corpus_dir = imported_processed / storage_name
+        chunks_path = corpus_dir / "chunks.jsonl"
+        if not chunks_path.is_file():
+            problems.append(f"{corpus_name}: missing processed chunks.jsonl")
+        else:
+            with chunks_path.open("r", encoding="utf-8") as handle:
+                actual_chunks = sum(1 for line in handle if line.strip())
+            if actual_chunks != expected:
+                problems.append(
+                    f"{corpus_name}: processed manifest={expected}, chunks.jsonl={actual_chunks}"
+                )
+        for document in corpus.get("documents", []) or []:
+            if not isinstance(document, dict):
+                continue
+            relative = Path(str(document.get("relative_path", "")).replace("/", os.sep))
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                problems.append(f"{corpus_name}: invalid document path '{relative}'")
+                continue
+            if not (imported_docs / relative).is_file():
+                problems.append(f"{corpus_name}: missing source document '{relative.as_posix()}'")
+    if problems:
+        raise ValueError("Knowledge package files are incomplete: " + "; ".join(problems))
+
+
+def _upsert_chroma_payloads(local_db, payloads: dict[str, dict[str, list[Any]]]) -> None:
+    for corpus_name, payload in payloads.items():
+        if not payload["ids"]:
+            raise ValueError(f"Cannot import corpus '{corpus_name}' without vectors.")
+        local_db._collection.upsert(
+            ids=payload["ids"],
+            documents=payload["documents"],
+            metadatas=payload["metadatas"],
+            embeddings=payload["embeddings"],
+        )
+
+
+def _snapshot_local_corpora(local_db, corpus_names: list[str], rollback_dir: Path) -> dict[str, dict[str, list[Any]]]:
+    payloads: dict[str, dict[str, list[Any]]] = {}
+    docs_root = rollback_dir / "docs"
+    processed_root = rollback_dir / "processed"
+    for corpus_name in corpus_names:
+        payload = local_db._collection.get(
+            where={"corpus_name": corpus_name},
+            include=["documents", "metadatas", "embeddings"],
+        )
+        payloads[corpus_name] = _normalize_chroma_payload(payload)
+
+        source_docs = DOC_DIR / corpus_name
+        if source_docs.exists():
+            shutil.copytree(source_docs, docs_root / corpus_name)
+
+        source_processed = corpus_processed_dir(corpus_name, PROCESSED_DIR)
+        if source_processed.exists():
+            shutil.copytree(
+                source_processed,
+                processed_root / sanitize_corpus_name(corpus_name),
+            )
+    return payloads
+
+
+def _restore_local_corpora(
+    local_db,
+    corpus_names: list[str],
+    rollback_dir: Path,
+    payloads: dict[str, dict[str, list[Any]]],
+    aliases_before: dict[str, Any],
+) -> None:
+    try:
+        for corpus_name in corpus_names:
+            _delete_local_corpus(local_db, corpus_name)
+        _upsert_chroma_payloads(
+            local_db,
+            {name: payload for name, payload in payloads.items() if payload["ids"]},
+        )
+
+        docs_root = rollback_dir / "docs"
+        processed_root = rollback_dir / "processed"
+        for corpus_name in corpus_names:
+            source_docs = docs_root / corpus_name
+            if source_docs.exists():
+                shutil.copytree(source_docs, DOC_DIR / corpus_name)
+
+            storage_name = sanitize_corpus_name(corpus_name)
+            source_processed = processed_root / storage_name
+            if source_processed.exists():
+                shutil.copytree(
+                    source_processed,
+                    PROCESSED_DIR / CORPORA_DIRNAME / storage_name,
+                )
+        save_aliases(aliases_before, PROCESSED_DIR)
+        _rewrite_global_processed_manifest()
+    except Exception:
+        logger.critical("Knowledge package rollback failed.", exc_info=True)
+        raise
+
+
 def _delete_local_corpus(vector_db, corpus_name: str) -> None:
     try:
         existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
@@ -702,31 +952,6 @@ def _merge_imported_aliases(temp_dir: Path, corpus_names: list[str]) -> None:
         if corpus_name in imported:
             current[corpus_name] = imported.get(corpus_name, [])
     save_aliases(current, PROCESSED_DIR)
-
-
-def _import_chroma_corpora(imported_chroma_dir: Path, local_db, corpus_names: list[str]) -> None:
-    if not imported_chroma_dir.exists():
-        raise ValueError("Package does not contain chroma_db.")
-    imported_db = load_vector_db(str(imported_chroma_dir))
-    for corpus_name in corpus_names:
-        payload = imported_db._collection.get(
-            where={"corpus_name": corpus_name},
-            include=["documents", "metadatas", "embeddings"],
-        )
-        ids = payload.get("ids", []) if isinstance(payload, dict) else []
-        documents = payload.get("documents", []) if isinstance(payload, dict) else []
-        metadatas = payload.get("metadatas", []) if isinstance(payload, dict) else []
-        embeddings = payload.get("embeddings", None) if isinstance(payload, dict) else None
-        if hasattr(embeddings, "tolist"):
-            embeddings = embeddings.tolist()
-        if not ids:
-            continue
-        local_db._collection.upsert(
-            ids=ids,
-            documents=documents,
-            metadatas=metadatas,
-            embeddings=embeddings,
-        )
 
 
 def _rewrite_global_processed_manifest() -> None:
