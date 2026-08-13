@@ -32,6 +32,7 @@ from .aliases import alias_pairs_for_query, relevant_alias_entries
 from .models import QueryPlan, QuerySubQuestion
 from .query_enrichment import build_query_enricher
 from .utils import normalize_for_lexical
+from preprocessing.storage import CORPORA_DIRNAME, sanitize_corpus_name
 
 
 logger = get_logger(__name__)
@@ -108,7 +109,7 @@ def analyze_query(
     relevant_aliases = relevant_alias_entries(query, corpus_names or [])
     alias_terms = [(item["alias"], item["canonical"]) for item in relevant_aliases]
     alias_values = [value for pair in alias_terms for value in pair]
-    known_names = load_known_person_names()
+    known_names = load_known_person_names(corpus_names)
     core_question = query
     retrieval_focus = query
     premise_claims: list[str] = []
@@ -117,7 +118,7 @@ def analyze_query(
     target_roles = _extract_target_roles(query)
     target_volume, target_volume_index = _extract_target_volume(query)
 
-    persons = _merge_terms(_extract_query_persons(query), alias_values, limit=8)
+    persons = _merge_terms(_extract_query_persons(query, known_names=known_names), alias_values, limit=8)
     locations = _extract_query_locations(query)
     events = _extract_query_hints(query, EVENT_HINTS, max_items=4)
     objects = _extract_query_hints(query, OBJECT_HINTS, max_items=4)
@@ -298,18 +299,31 @@ def extract_keywords(
     return keywords
 
 
-def load_relation_index() -> dict[str, dict[str, object]]:
-    if not RELATIONS_PATH.exists():
-        return {}
-    mtime_ns = RELATIONS_PATH.stat().st_mtime_ns
-    return _load_relation_index_cached(str(RELATIONS_PATH), mtime_ns)
+def load_relation_index(corpus_names: list[str] | None = None) -> dict[str, dict[str, object]]:
+    paths = _artifact_paths("relations.jsonl", RELATIONS_PATH, corpus_names)
+    return _load_relation_index_cached(_artifact_cache_key(paths)) if paths else {}
 
 
-def load_known_person_names() -> list[str]:
-    if not CHUNKS_PATH.exists():
-        return []
-    mtime_ns = CHUNKS_PATH.stat().st_mtime_ns
-    return _load_known_person_names_cached(str(CHUNKS_PATH), mtime_ns)
+def load_known_person_names(corpus_names: list[str] | None = None) -> list[str]:
+    paths = _artifact_paths("chunks.jsonl", CHUNKS_PATH, corpus_names)
+    return _load_known_person_names_cached(_artifact_cache_key(paths)) if paths else []
+
+
+def _artifact_paths(filename: str, fallback_path: Path, corpus_names: list[str] | None) -> list[Path]:
+    """Prefer per-corpus artifacts so query analysis matches the selected vectors."""
+    selected_names = _dedupe_strings(corpus_names or [])
+    scoped_paths = [
+        PROCESSED_DIR / CORPORA_DIRNAME / sanitize_corpus_name(corpus_name) / filename
+        for corpus_name in selected_names
+    ]
+    existing_scoped_paths = [path for path in scoped_paths if path.exists()]
+    if existing_scoped_paths:
+        return existing_scoped_paths
+    return [fallback_path] if fallback_path.exists() else []
+
+
+def _artifact_cache_key(paths: list[Path]) -> tuple[tuple[str, int], ...]:
+    return tuple((str(path), path.stat().st_mtime_ns) for path in paths)
 
 
 def _alias_expansions(query: str, corpus_names: list[str]) -> list[tuple[str, str]]:
@@ -363,26 +377,27 @@ def strip_question_phrases(text: str) -> str:
     return _strip_question_phrases(text)
 
 
-@lru_cache(maxsize=4)
-def _load_relation_index_cached(relations_path: str, _: int) -> dict[str, dict[str, object]]:
+@lru_cache(maxsize=8)
+def _load_relation_index_cached(paths: tuple[tuple[str, int], ...]) -> dict[str, dict[str, object]]:
     chunk_to_relations: dict[str, list[dict[str, object]]] = defaultdict(list)
-    for raw_line in Path(relations_path).read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for relations_path, _ in paths:
+        for raw_line in Path(relations_path).read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-        relation = {
-            "persons": [str(payload.get("person_a", "")), str(payload.get("person_b", ""))],
-            "relation_type": str(payload.get("relation_type", "")),
-            "confidence": float(payload.get("confidence", 0.0) or 0.0),
-        }
-        for chunk_id in payload.get("evidence_chunk_ids", []) or []:
-            if chunk_id:
-                chunk_to_relations[str(chunk_id)].append(relation)
+            relation = {
+                "persons": [str(payload.get("person_a", "")), str(payload.get("person_b", ""))],
+                "relation_type": str(payload.get("relation_type", "")),
+                "confidence": float(payload.get("confidence", 0.0) or 0.0),
+            }
+            for chunk_id in payload.get("evidence_chunk_ids", []) or []:
+                if chunk_id:
+                    chunk_to_relations[str(chunk_id)].append(relation)
 
     index: dict[str, dict[str, object]] = {}
     for chunk_id, relations in chunk_to_relations.items():
@@ -400,26 +415,27 @@ def _load_relation_index_cached(relations_path: str, _: int) -> dict[str, dict[s
     return index
 
 
-@lru_cache(maxsize=4)
-def _load_known_person_names_cached(chunks_path: str, _: int) -> list[str]:
+@lru_cache(maxsize=8)
+def _load_known_person_names_cached(paths: tuple[tuple[str, int], ...]) -> list[str]:
     counter: dict[str, int] = defaultdict(int)
-    for raw_line in Path(chunks_path).read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for chunks_path, _ in paths:
+        for raw_line in Path(chunks_path).read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-        metadata = payload.get("metadata", {}) or {}
-        for person in metadata.get("persons", []) or []:
-            if not isinstance(person, str):
-                continue
-            cleaned = person.strip()
-            if len(cleaned) < 2:
-                continue
-            counter[cleaned] += 1
+            metadata = payload.get("metadata", {}) or {}
+            for person in metadata.get("persons", []) or []:
+                if not isinstance(person, str):
+                    continue
+                cleaned = person.strip()
+                if len(cleaned) < 2:
+                    continue
+                counter[cleaned] += 1
 
     names = [
         name
@@ -512,12 +528,16 @@ def _keyword_candidates(text: str) -> list[str]:
     return candidates
 
 
-def _extract_query_persons(query: str, max_items: int = 6) -> list[str]:
+def _extract_query_persons(
+    query: str,
+    max_items: int = 6,
+    *,
+    known_names: list[str] | None = None,
+) -> list[str]:
     candidates: list[str] = []
     seen: set[str] = set()
 
-    known_names = load_known_person_names()
-    for name in known_names:
+    for name in known_names if known_names is not None else load_known_person_names():
         if name in query and name not in seen:
             seen.add(name)
             candidates.append(name)

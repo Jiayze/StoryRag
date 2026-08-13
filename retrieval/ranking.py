@@ -123,6 +123,27 @@ def retrieve_context(
             continue
         _merge_candidates(candidates, keyword_results, source="keyword")
 
+    lexical_anchor_terms = _lexical_anchor_terms(query_plan)
+    event_signal_terms = _event_signal_terms(query_plan)
+    if len(lexical_anchor_terms) >= 2:
+        try:
+            anchor_results = _filtered_multi_keyword_search(
+                db,
+                query_embedding,
+                lexical_anchor_terms,
+                min(max(keyword_fetch_k * 3, top_k * 6, 24), collection_count),
+                metadata_filter,
+            )
+            _merge_candidates(candidates, anchor_results, source="keyword_combo")
+            exact_anchor_results = _exact_multi_keyword_search(
+                db,
+                lexical_anchor_terms,
+                metadata_filter,
+            )
+            _merge_candidates(candidates, exact_anchor_results, source="keyword_combo")
+        except Exception:
+            logger.warning("组合关键词检索失败,跳过该路召回", exc_info=True)
+
     ranked = _rank_candidates(
         candidates.values(),
         query_plan=query_plan,
@@ -136,10 +157,17 @@ def retrieve_context(
             position_weight,
         ),
         max_distance=max_distance,
+        lexical_anchor_terms=lexical_anchor_terms,
+        event_signal_terms=event_signal_terms,
+        relation_index=load_relation_index(scope_corpora),
     )
     ranked = [item for item in ranked if item.score >= min_hybrid_score]
     if exact_keyword_first:
-        ranked = _prioritize_keyword_hits(ranked, query_plan)
+        ranked = _prioritize_keyword_hits(
+            ranked,
+            query_plan,
+            preserve_direct_event=bool(event_signal_terms and len(lexical_anchor_terms) >= 2),
+        )
     ranked = _select_diverse(ranked, top_k=top_k)
     if expand_neighbors is None:
         expand_neighbors = True
@@ -161,6 +189,9 @@ def _rank_candidates(
     query_plan: QueryPlan,
     weights: RankingWeights,
     max_distance: float | None,
+    lexical_anchor_terms: list[str] | None = None,
+    event_signal_terms: tuple[str, ...] = (),
+    relation_index: dict[str, dict[str, object]] | None = None,
 ) -> list[RankedChunk]:
     docs_and_scores = list(docs_and_scores)
     if max_distance is not None:
@@ -176,7 +207,9 @@ def _rank_candidates(
     distance_span = max(max_seen_distance - min_distance, 1e-9)
 
     ranked: list[RankedChunk] = []
-    relation_index = load_relation_index()
+    if relation_index is None:
+        relation_index = load_relation_index()
+    lexical_anchor_terms = lexical_anchor_terms or []
     # query 侧特征只依赖问题本身,与候选 doc 无关:循环前算一次,避免每候选重复跑
     # extract_keywords 的正则全扫与 char_grams(40~100 个候选 × 2 次调用)。
     query_keywords = extract_keywords(query_plan.original_query, max_keywords=12)
@@ -197,6 +230,19 @@ def _rank_candidates(
         volume_score = _volume_score(query_plan, metadata)
         placeholder_penalty = _placeholder_penalty(query_plan, metadata, doc.page_content)
         character_list_bonus = _character_list_bonus(query_plan, metadata, doc.page_content)
+        lexical_anchor_score = _lexical_anchor_score(lexical_anchor_terms, doc.page_content)
+        event_signal_score = _event_signal_score(event_signal_terms, doc.page_content)
+        direct_event_score = _direct_event_evidence_score(
+            lexical_anchor_terms,
+            event_signal_terms,
+            doc.page_content,
+        )
+        temporal_bonus = _temporal_evidence_bonus(
+            query_plan,
+            metadata,
+            lexical_anchor_score,
+            event_signal_score,
+        )
         score = (
             weights.dense * dense_score
             + weights.lexical * lexical_score
@@ -205,14 +251,23 @@ def _rank_candidates(
             + weights.relation * relation_score
             + weights.position * position_score
         )
-        score += 0.18 * volume_score + character_list_bonus - placeholder_penalty
-        score = max(0.0, min(1.0, score))
+        ranking_score = score + (
+            0.18 * volume_score
+            + 0.32 * lexical_anchor_score
+            + 0.30 * event_signal_score
+            + 0.55 * direct_event_score
+            + temporal_bonus
+            + character_list_bonus
+            - placeholder_penalty
+        )
+        score = max(0.0, min(1.0, ranking_score))
 
         metadata["query_keywords"] = query_plan.keywords
         metadata["relation_score"] = relation_score
         metadata["volume_score"] = round(volume_score, 4)
         metadata["placeholder_penalty"] = round(placeholder_penalty, 4)
         metadata["character_list_bonus"] = round(character_list_bonus, 4)
+        metadata["direct_event_score"] = round(direct_event_score, 4)
         relation_payload = relation_index.get(str(metadata.get("chunk_id", "")), {})
         if relation_payload:
             metadata["relation_persons"] = relation_payload.get("persons", [])
@@ -228,10 +283,12 @@ def _rank_candidates(
                 relation_score=relation_score,
                 position_score=position_score,
                 score=score,
+                lexical_anchor_score=lexical_anchor_score,
+                ranking_score=ranking_score,
             )
         )
 
-    ranked.sort(key=lambda item: item.score, reverse=True)
+    ranked.sort(key=lambda item: item.ranking_score, reverse=True)
     return ranked
 
 
@@ -537,7 +594,12 @@ def _overlap_ratio(left: list[str], primary: list[str], secondary: list[str]) ->
     return matches / len(left)
 
 
-def _prioritize_keyword_hits(ranked: list[RankedChunk], query_plan: QueryPlan) -> list[RankedChunk]:
+def _prioritize_keyword_hits(
+    ranked: list[RankedChunk],
+    query_plan: QueryPlan,
+    *,
+    preserve_direct_event: bool = False,
+) -> list[RankedChunk]:
     if not query_plan.keywords:
         return ranked
 
@@ -555,12 +617,18 @@ def _prioritize_keyword_hits(ranked: list[RankedChunk], query_plan: QueryPlan) -
     if not hits:
         return ranked
 
+    def hit_sort_key(item: RankedChunk) -> tuple[float, int, int, float]:
+        metadata = item.document.metadata
+        direct_event = float(metadata.get("direct_event_score", 0.0) or 0.0)
+        return (
+            direct_event if preserve_direct_event else 0.0,
+            len(metadata.get("hit_entities", [])),
+            len(metadata.get("hit_keywords", [])),
+            item.ranking_score,
+        )
+
     hits.sort(
-        key=lambda item: (
-            len(item.document.metadata.get("hit_entities", [])),
-            len(item.document.metadata.get("hit_keywords", [])),
-            item.score,
-        ),
+        key=hit_sort_key,
         reverse=True,
     )
     return hits + misses
@@ -745,7 +813,7 @@ def _add_retrieval_source(doc: Document, source: str) -> None:
 
 
 def _merge_retrieval_sources(*docs: Document) -> list[str]:
-    ordered_sources = ("dense", "keyword", "volume")
+    ordered_sources = ("dense", "keyword", "keyword_combo", "volume")
     found = {
         source
         for doc in docs
@@ -1017,3 +1085,229 @@ def _filtered_keyword_search(
         filter=metadata_filter or None,
         where_document={"$contains": keyword},
     )
+
+
+def _filtered_multi_keyword_search(
+    db: Chroma,
+    query_embedding: list[float],
+    keywords: list[str],
+    k: int,
+    metadata_filter: dict,
+) -> list[tuple[Document, float]]:
+    clauses = [{"$contains": keyword} for keyword in keywords if keyword]
+    if len(clauses) < 2:
+        return []
+    return similarity_search_with_score_by_embedding(
+        db,
+        query_embedding,
+        k=k,
+        filter=metadata_filter or None,
+        where_document={"$and": clauses},
+    )
+
+
+def _exact_multi_keyword_search(
+    db: Chroma,
+    keywords: list[str],
+    metadata_filter: dict,
+) -> list[tuple[Document, float | None]]:
+    """Fetch all exact co-occurrences instead of keeping only vector-nearest matches."""
+    clauses = [{"$contains": keyword} for keyword in keywords if keyword]
+    if len(clauses) < 2:
+        return []
+    try:
+        payload = db._collection.get(
+            where=metadata_filter or None,
+            where_document={"$and": clauses},
+            include=["documents", "metadatas"],
+        )
+    except Exception:
+        return []
+
+    ids = payload.get("ids", []) if isinstance(payload, dict) else []
+    documents = payload.get("documents", []) if isinstance(payload, dict) else []
+    metadatas = payload.get("metadatas", []) if isinstance(payload, dict) else []
+    return [
+        (Document(page_content=text, metadata=metadata or {}, id=chunk_id), None)
+        for chunk_id, text, metadata in zip(ids, documents, metadatas)
+        if text
+    ]
+
+
+def _lexical_anchor_terms(query_plan: QueryPlan) -> list[str]:
+    """Return entity and possessive-object terms suitable for exact co-occurrence."""
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        cleaned = str(value or "").strip()
+        if not cleaned or cleaned in seen:
+            return
+        seen.add(cleaned)
+        terms.append(cleaned)
+
+    for person in [*query_plan.persons, *query_plan.aliases]:
+        add(person)
+
+    compact_query = re.sub(r"\s+", "", query_plan.original_query)
+    for person in query_plan.persons:
+        marker = f"{person}的"
+        if marker not in compact_query:
+            continue
+        remainder = compact_query.split(marker, 1)[1]
+        object_term = re.split(
+            r"(?:是什么|是何时|什么时候|何时|哪里|在哪|怎么|怎样|为什么|是否|吗|呢|叫|死|杀|出生|失踪|离开|出现)",
+            remainder,
+            maxsplit=1,
+        )[0].strip("的了是")
+        if object_term:
+            add(object_term[:8])
+
+    if len(terms) == 1:
+        for marker in _event_signal_terms(query_plan):
+            add(marker)
+            break
+
+    return terms[:4]
+
+
+def _lexical_anchor_score(terms: list[str], text: str) -> float:
+    if len(terms) < 2 or not text:
+        return 0.0
+    matched = sum(1 for term in terms if term in text)
+    return matched / len(terms)
+
+
+def _event_signal_terms(query_plan: QueryPlan) -> tuple[str, ...]:
+    query = re.sub(r"\s+", "", query_plan.original_query)
+    event_groups = (
+        (
+            ("死亡", "死", "杀", "处决", "遇害", "丧命"),
+            (
+                "死亡",
+                "死了",
+                "死于",
+                "被杀",
+                "杀死",
+                "杀掉",
+                "处决",
+                "除掉",
+                "非死不可",
+                "遇害",
+                "丧命",
+                "遗体",
+                "遗骸",
+            ),
+        ),
+        (("出生", "生于", "诞生"), ("出生", "生于", "诞生")),
+        (("失踪", "消失"), ("失踪", "消失", "下落不明")),
+        (("离开", "离去"), ("离开", "离去", "出发", "启程")),
+    )
+    for query_markers, evidence_terms in event_groups:
+        if any(marker in query for marker in query_markers):
+            return evidence_terms
+    return ()
+
+
+def _event_signal_score(event_terms: tuple[str, ...], text: str) -> float:
+    if not event_terms or not text:
+        return 0.0
+    return 1.0 if any(term in text for term in event_terms) else 0.0
+
+
+def _direct_event_evidence_score(
+    lexical_anchor_terms: list[str],
+    event_terms: tuple[str, ...],
+    text: str,
+    *,
+    max_gap: int = 90,
+) -> float:
+    """Score an event cue that is locally tied to a queried entity/object.
+
+    A chapter can later say that somebody's wolf is already dead, but a query
+    asking when it died needs the scene in which that wolf is actually being
+    killed.  The exact multi-keyword route guarantees the entity and object
+    occur in the chunk. This additional check binds a concrete event cue to
+    the queried object, avoiding a boost for an unrelated death in the same
+    passage.
+    """
+    if len(lexical_anchor_terms) < 2 or not event_terms or not text:
+        return 0.0
+
+    entity_positions = _term_positions(text, lexical_anchor_terms[0])
+    object_terms = [anchor for anchor in lexical_anchor_terms[1:] if anchor]
+    if not entity_positions or not object_terms:
+        return 0.0
+
+    # These cues have an interpretable object relation. Other query cues such
+    # as ``杀死`` still help lexical recall, but cannot distinguish "the wolf
+    # killed someone" from "someone killed the wolf" without a parser.
+    direct_terms = {"死亡", "死于", "被杀", "处决", "除掉", "非死不可", "遇害", "丧命", "遗体", "遗骸"}
+    best_score = 0.0
+    for event_term in event_terms:
+        if event_term not in direct_terms:
+            continue
+        for object_term in object_terms:
+            if not _event_binds_to_object(text, object_term, event_term, max_gap=max_gap):
+                continue
+            event_positions = _term_positions(text, event_term)
+            entity_gap = min(
+                abs(event_position - entity_position)
+                for event_position in event_positions
+                for entity_position in entity_positions
+            )
+            # Both anchors in the immediate scene is strongest. The entity can
+            # be farther away when the prose continues with pronouns.
+            score = 0.92 if entity_gap <= max_gap * 2 else 0.72
+            best_score = max(best_score, score)
+    return best_score
+
+
+def _term_positions(text: str, term: str) -> list[int]:
+    positions: list[int] = []
+    start = 0
+    while True:
+        position = text.find(term, start)
+        if position < 0:
+            return positions
+        positions.append(position)
+        start = position + max(1, len(term))
+
+
+def _event_binds_to_object(text: str, object_term: str, event_term: str, *, max_gap: int) -> bool:
+    escaped_object = re.escape(object_term)
+    escaped_event = re.escape(event_term)
+    short_gap = min(max_gap, 24)
+
+    patterns = [
+        # "狼被杀" / "处决这头狼": an explicit object relationship.
+        rf"{escaped_object}.{{0,{short_gap}}}?(?:被|遭|让|给).{{0,8}}?{escaped_event}",
+        rf"{escaped_event}.{{0,{short_gap}}}?(?:这|那|小|冰原|头|只)*{escaped_object}",
+        # "冰原狼...假如不除掉": the object is carried by the conditional
+        # phrase rather than repeated after the verb.
+        rf"{escaped_object}.{{0,{short_gap}}}?(?:假如不|若不|必须|应该|非得|需要).{{0,4}}?{escaped_event}",
+    ]
+    if event_term in {"遗体", "遗骸"}:
+        # Remains are strong completion evidence in a contiguous scene.
+        patterns.append(rf"{escaped_object}.{{0,{max_gap}}}?{escaped_event}")
+    if event_term in {"死亡", "死于", "非死不可", "遇害", "丧命"}:
+        patterns.append(rf"{escaped_object}.{{0,{short_gap}}}?{escaped_event}")
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _temporal_evidence_bonus(
+    query_plan: QueryPlan,
+    metadata: dict,
+    lexical_anchor_score: float,
+    event_signal_score: float,
+) -> float:
+    question = re.sub(r"\s+", "", query_plan.original_query)
+    if not any(marker in question for marker in ("什么时候", "何时", "哪天", "何日", "几时", "何年")):
+        return 0.0
+    if lexical_anchor_score < 1.0 or event_signal_score <= 0:
+        return 0.0
+    try:
+        chapter_index = max(0, int(metadata.get("chapter_index")))
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.14 / (1.0 + chapter_index / 20.0)

@@ -178,7 +178,7 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
         metadata["events"] = events[:10]
     if retrieval_sources:
         metadata["retrieval_sources"] = [
-            source for source in ("dense", "keyword", "volume") if source in retrieval_sources
+            source for source in ("dense", "keyword", "keyword_combo", "volume") if source in retrieval_sources
         ]
     if chunk_ids:
         metadata["chunk_id"] = f"{chunk_ids[0]}..{chunk_ids[-1]}" if len(chunk_ids) > 1 else chunk_ids[0]
@@ -195,6 +195,8 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
             relation_score=max(float(item["chunk"].relation_score) for item in items),
             position_score=max(float(item["chunk"].position_score) for item in items),
             score=max(float(item["chunk"].score) for item in items),
+            lexical_anchor_score=max(float(item["chunk"].lexical_anchor_score) for item in items),
+            ranking_score=max(float(item["chunk"].ranking_score) for item in items),
             is_context_expansion=False,
         ),
     )
@@ -292,6 +294,8 @@ def _clone_ranked_chunk(chunk: RankedChunk) -> RankedChunk:
         relation_score=chunk.relation_score,
         position_score=chunk.position_score,
         score=chunk.score,
+        lexical_anchor_score=chunk.lexical_anchor_score,
+        ranking_score=chunk.ranking_score,
         is_context_expansion=chunk.is_context_expansion,
     )
 

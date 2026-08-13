@@ -1818,6 +1818,7 @@ def _evidence_source_label(option: dict[str, Any]) -> str:
     source_labels = {
         "dense": "向量",
         "keyword": "关键词",
+        "keyword_combo": "组合关键词",
         "volume": "分卷",
     }
     raw_sources = {str(value).strip() for value in option.get("retrieval_sources", []) or [] if str(value).strip()}

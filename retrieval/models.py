@@ -46,6 +46,11 @@ class RankedChunk:
     relation_score: float
     position_score: float
     score: float
+    lexical_anchor_score: float = 0.0
+    # ``score`` is the bounded value shown to callers.  Keep the unbounded
+    # value separately so strong deterministic evidence is not flattened into
+    # an arbitrary tie at 1.0 before top-k selection.
+    ranking_score: float = 0.0
     is_context_expansion: bool = False
 
 

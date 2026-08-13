@@ -105,7 +105,7 @@ def test_retrieval_keeps_global_search_and_adds_target_volume_source(monkeypatch
 
     monkeypatch.setattr(ranking, "similarity_search_with_score_by_embedding", fake_scored_search)
     monkeypatch.setattr(ranking, "embed_query_once", lambda *_args: [0.1, 0.2])
-    monkeypatch.setattr(ranking, "load_relation_index", lambda: {})
+    monkeypatch.setattr(ranking, "load_relation_index", lambda *_args, **_kwargs: {})
 
     result = ranking.retrieve_context(
         Database(),
@@ -142,7 +142,7 @@ def test_manual_volume_scope_does_not_trigger_automatic_volume_search(monkeypatc
         _collection = Collection()
 
     monkeypatch.setattr(ranking, "embed_query_once", lambda *_args: [0.1])
-    monkeypatch.setattr(ranking, "load_relation_index", lambda: {})
+    monkeypatch.setattr(ranking, "load_relation_index", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(
         ranking,
         "similarity_search_with_score_by_embedding",
