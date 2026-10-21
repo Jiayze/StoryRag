@@ -1,0 +1,353 @@
+{
+  "preprocessing": [
+    {
+      "name": "baseline",
+      "pool_hits": 117,
+      "pre_rerank_cap_hits": 117,
+      "n": 121,
+      "valid_final_rows": 3,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    },
+    {
+      "name": "query_entities_off",
+      "pool_hits": 116,
+      "pre_rerank_cap_hits": 116,
+      "n": 121,
+      "valid_final_rows": 2,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [
+          "lotr-16"
+        ],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    },
+    {
+      "name": "semantic_metadata_off",
+      "pool_hits": 117,
+      "pre_rerank_cap_hits": 117,
+      "n": 121,
+      "valid_final_rows": 3,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    },
+    {
+      "name": "role_index_off",
+      "pool_hits": 117,
+      "pre_rerank_cap_hits": 117,
+      "n": 121,
+      "valid_final_rows": 3,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    },
+    {
+      "name": "all_semantic_features_off",
+      "pool_hits": 116,
+      "pre_rerank_cap_hits": 116,
+      "n": 121,
+      "valid_final_rows": 2,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [
+          "lotr-16"
+        ],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    },
+    {
+      "name": "query_aliases_off",
+      "pool_hits": 117,
+      "pre_rerank_cap_hits": 117,
+      "n": 121,
+      "valid_final_rows": 3,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    },
+    {
+      "name": "known_names_off",
+      "pool_hits": 116,
+      "pre_rerank_cap_hits": 116,
+      "n": 121,
+      "valid_final_rows": 2,
+      "corpus_rows": 5,
+      "lost_pool_questions": {
+        "哈利波特": [],
+        "魔戒": [
+          "lotr-16"
+        ],
+        "败犬女主太多啦!": [],
+        "美国众神": [],
+        "冰与火之歌": []
+      }
+    }
+  ],
+  "valid_final_preprocessing_comparisons": [
+    {
+      "corpus": "哈利波特",
+      "name": "query_entities_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "哈利波特",
+      "name": "semantic_metadata_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "哈利波特",
+      "name": "role_index_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "哈利波特",
+      "name": "all_semantic_features_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "魔戒",
+      "name": "query_entities_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "魔戒",
+      "name": "semantic_metadata_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "魔戒",
+      "name": "role_index_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "魔戒",
+      "name": "all_semantic_features_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "美国众神",
+      "name": "semantic_metadata_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "美国众神",
+      "name": "role_index_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "哈利波特",
+      "name": "query_aliases_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "哈利波特",
+      "name": "known_names_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "魔戒",
+      "name": "query_aliases_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "魔戒",
+      "name": "known_names_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    },
+    {
+      "corpus": "美国众神",
+      "name": "query_aliases_off",
+      "delta_mrr": 0.0,
+      "delta_r10": 0.0
+    }
+  ],
+  "late": [
+    {
+      "name": "jina_v3_independent",
+      "comparison": {
+        "delta_mrr10": 0.0,
+        "ci95": [
+          0.0,
+          0.0
+        ],
+        "better": 0,
+        "same": 25,
+        "worse": 0,
+        "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+      },
+      "mrr10": 0.5553809523809524,
+      "r10": 96.0,
+      "r56": 100.0
+    },
+    {
+      "name": "jina_v3_late_2048",
+      "comparison": {
+        "delta_mrr10": -0.24449206349206348,
+        "ci95": [
+          -0.4439388888888889,
+          -0.039772222222222285
+        ],
+        "better": 6,
+        "same": 4,
+        "worse": 15,
+        "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+      },
+      "mrr10": 0.3108888888888889,
+      "r10": 60.0,
+      "r56": 100.0
+    },
+    {
+      "name": "jina_v3_late_4096",
+      "comparison": {
+        "delta_mrr10": -0.22471428571428573,
+        "ci95": [
+          -0.42805595238095245,
+          -0.017666666666666657
+        ],
+        "better": 7,
+        "same": 3,
+        "worse": 15,
+        "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+      },
+      "mrr10": 0.33066666666666666,
+      "r10": 52.0,
+      "r56": 84.0
+    },
+    {
+      "name": "jina_v3_late_8192",
+      "comparison": {
+        "delta_mrr10": -0.21693650793650793,
+        "ci95": [
+          -0.3865607142857143,
+          -0.04638055555555555
+        ],
+        "better": 5,
+        "same": 5,
+        "worse": 15,
+        "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+      },
+      "mrr10": 0.33844444444444444,
+      "r10": 64.0,
+      "r56": 92.0
+    }
+  ],
+  "adaptive": {
+    "cache_local_max_abs_error": 0.003620922565460205,
+    "cached_baselines_reused": false,
+    "query_backend": "本地同权重 CLS",
+    "comparisons": [
+      {
+        "name": "800",
+        "comparison": {
+          "delta_mrr10": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "better": 0,
+          "same": 25,
+          "worse": 0,
+          "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+        }
+      },
+      {
+        "name": "1200",
+        "comparison": {
+          "delta_mrr10": -0.17523809523809525,
+          "ci95": [
+            -0.35295714285714286,
+            -0.002919047619048103
+          ],
+          "better": 7,
+          "same": 6,
+          "worse": 12,
+          "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+        }
+      },
+      {
+        "name": "1600",
+        "comparison": {
+          "delta_mrr10": -0.08222222222222221,
+          "ci95": [
+            -0.2733333333333333,
+            0.10002777777777738
+          ],
+          "better": 8,
+          "same": 9,
+          "worse": 8,
+          "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+        }
+      },
+      {
+        "name": "structural",
+        "comparison": {
+          "delta_mrr10": -0.1608888888888889,
+          "ci95": [
+            -0.3506777777777778,
+            0.033566666666666495
+          ],
+          "better": 7,
+          "same": 6,
+          "worse": 12,
+          "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+        }
+      }
+    ]
+  },
+  "local_models": {
+    "jina_vs_bge": {
+      "delta_mrr10": -0.004619047619047625,
+      "ci95": [
+        -0.16057261904761905,
+        0.16633333333333333
+      ],
+      "better": 8,
+      "same": 7,
+      "worse": 10,
+      "scope": "现有题目内的配对 bootstrap，不代表泛化保证"
+    }
+  }
+}

@@ -1,11 +1,22 @@
 from __future__ import annotations
 
+import os
+
 from langchain_core.documents import Document
 
 import app_services
 from retrieval.formatting import format_debug_table
 from retrieval.models import RankedChunk
 from retrieval.query_enrichment import DeepSeekQueryEnricher
+
+
+def _isolate_saved_env(monkeypatch, *keys: str) -> None:
+    """save_runtime_settings 直接写 os.environ;先登记原值让 monkeypatch 负责还原。"""
+    for key in keys:
+        if key in os.environ:
+            monkeypatch.setenv(key, os.environ[key])
+        else:
+            monkeypatch.delenv(key, raising=False)
 
 
 def test_format_debug_table_omits_preview() -> None:
@@ -48,6 +59,7 @@ def test_debug_panel_setting_defaults_to_hidden(monkeypatch) -> None:
 def test_top_k_setting_is_validated_and_applied(tmp_path, monkeypatch) -> None:
     env_path = tmp_path / ".env"
     monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
+    _isolate_saved_env(monkeypatch, "RAG_TOP_K")
 
     app_services.save_runtime_settings({"RAG_TOP_K": "8"})
 
@@ -68,6 +80,7 @@ def test_save_runtime_settings_persists_debug_panel_flag(tmp_path, monkeypatch) 
         return env_path
 
     monkeypatch.setattr(app_services, "resolve_project_path", fake_resolve_project_path)
+    _isolate_saved_env(monkeypatch, "STORYRAG_SHOW_DEBUG_PANEL")
 
     app_services.save_runtime_settings({"STORYRAG_SHOW_DEBUG_PANEL": "1"})
 
@@ -84,6 +97,7 @@ def test_save_runtime_settings_persists_query_preprocess_switch(tmp_path, monkey
     env_path = tmp_path / ".env"
 
     monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
+    _isolate_saved_env(monkeypatch, "RAG_QUERY_PREPROCESS_USE_DEEPSEEK")
     app_services.save_runtime_settings(
         {
             "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": "false",
@@ -99,6 +113,7 @@ def test_save_runtime_settings_persists_query_preprocess_switch(tmp_path, monkey
 def test_save_runtime_settings_persists_preprocess_fallback_switch(tmp_path, monkeypatch) -> None:
     env_path = tmp_path / ".env"
     monkeypatch.setattr(app_services, "resolve_project_path", lambda _value, _default: env_path)
+    _isolate_saved_env(monkeypatch, "RAG_PREPROCESS_ALLOW_FALLBACK")
 
     app_services.save_runtime_settings({"RAG_PREPROCESS_ALLOW_FALLBACK": "true"})
 

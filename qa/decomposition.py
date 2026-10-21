@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from core import get_logger
-from llm import DEEPSEEK_MODEL, build_answer_messages, get_validated_response, normalize_deepseek_model
+from llm import build_answer_messages, get_validated_response, normalize_deepseek_model
+from llm.client import deepseek_model
 from retrieval import QueryPlan, QuerySubQuestion, RetrievalResult, analyze_query, retrieve_context
 from retrieval.aliases import relevant_alias_entries
 
@@ -36,7 +37,7 @@ def answer_with_decomposition(
     model: str | None = None,
     top_k: int | None = None,
 ):
-    active_model = normalize_deepseek_model(model or DEEPSEEK_MODEL)
+    active_model = normalize_deepseek_model(model or deepseek_model())
     logger.info(f"Decomposition QA started for question: {question[:120]}")
     scope_corpora = _scope_corpus_names(search_scope) or (corpus_names or [])
     alias_hints = relevant_alias_entries(question, scope_corpora)
@@ -79,7 +80,7 @@ def answer_with_decomposition(
         route_top_k = min(top_k or 4, 4)
         retrieval_result = retrieve_context(
             vector_db,
-            sub_question.question,
+            _sub_retrieval_query(question, sub_question),
             corpus_names=corpus_names,
             search_scope=search_scope,
             top_k=route_top_k,
@@ -183,6 +184,11 @@ def _render_sub_result_block(
     return "\n".join(lines)
 
 
+def _sub_retrieval_query(original_question: str, sub_question: QuerySubQuestion) -> str:
+    # 摘取的问句可能含指代；保留原题上下文，不猜测替换人物。
+    return f"{original_question}\n本次检索关注：{sub_question.question}"
+
+
 def _build_synthesis_question(
     plan: DecompositionPlan,
     sub_results: list[tuple[QuerySubQuestion, RetrievalResult]],
@@ -196,7 +202,8 @@ def _build_synthesis_question(
         f"{plan.original_question}\n\n"
         "请基于上面的分项检索证据逐项回答。"
         f"需要核对的对象包括：{targets or '见各子问题'}。\n"
-        "要求：先给总判断，再逐项说明每个对象是否被证据支持，最后明确原问题中的“只有/是否只有/分别”等判断是否成立。"
+        "要求：只回答原始问题实际询问的事项，不能把分项标签当成新增问题。"
+        "先给核心结论，再逐项说明证据；原题要求排他或比较判断时才给出相应判断。"
         "如果某一项证据不足，要明确写证据不足，不能把没有搜到当作否定事实。"
     )
 

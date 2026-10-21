@@ -1,0 +1,44 @@
+{
+  "model": "gemini-3.1-pro-high",
+  "cli": [
+    "C:\\Users\\31437\\AppData\\Local\\agy\\bin\\agy.exe",
+    "--model",
+    "gemini-3.1-pro-high",
+    "--effort",
+    "high",
+    "--mode",
+    "plan",
+    "--sandbox",
+    "--disable-slash-commands",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "180s"
+  ],
+  "questions": [
+    "clongeval-00e6736e-1781-4aae-9604-940e72da672f",
+    "clongeval-0022b06e-4ddf-45f6-a43b-923a8fe40807",
+    "clongeval-00bc0919-1869-448c-91e1-a322bb43832c",
+    "clongeval-0237d48e-1db7-4aaa-b1e9-ddab5dfdb1e2"
+  ],
+  "logical_answers": 12,
+  "max_score_calls": 12,
+  "answer_explicit_chars": 191295,
+  "score_explicit_chars_cap": 360000,
+  "output_tokens_hard_cap": null,
+  "gold_enters_answer": false,
+  "prompt_hashes": [
+    "857a35a5323dbe50a31d46ad247e604921b8fedf325ea035d80e7a9f21559670",
+    "8fc856b46a7617a8f0ca56b4a2579f2d8bdc088a607e72329b961da9846baa45",
+    "29c906256226c8138ec403913dbef64f867ccdf8e7c8e3235f20886403568ba2",
+    "e29f18b2d951b09550dac1643f26b2a71331478193d0c17e1c292fcb7a30b0da",
+    "7bd13c5e42b25f25cf969233b8e8010a70c0c0c6efebf93ef7a18afc979f37f0",
+    "027c6198dd4855e04d329d3a1b31b26dd6cf3cb18e8dcdcec4613e9913e4ecb8",
+    "3888327c3ececc1d51c00c964192bdc01e9adfed151255e570f996b6f056d298",
+    "b17c617da7589bbe858d2c7f6a6ec0228676477cb674ef7da955a1f4df249af5",
+    "f6fd01c403ad4272249118a6064ed9d136639ccf624ed3723ea9446f736e93ba",
+    "c85a733b4515bd00e5da33007e86ded6a234b1907fed2c276525bc09ce7831d8",
+    "d68f7416c467670c72a67e82ee786ceeac2e0b48c4b93f3d17157ed2a2494514",
+    "a217210341afc142eaeb4cce56248071b67c35338b93e4c85b9e3f4091317b71"
+  ]
+}

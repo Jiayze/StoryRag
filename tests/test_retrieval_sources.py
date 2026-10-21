@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from langchain_core.documents import Document
 
 from desktop_app.window import _evidence_source_label
@@ -68,7 +69,8 @@ def test_target_volume_filter_only_contains_explicit_target() -> None:
     }
 
 
-def test_retrieval_keeps_global_search_and_adds_target_volume_source(monkeypatch) -> None:
+@pytest.mark.parametrize("fetch_k", [40, 56])
+def test_retrieval_keeps_global_search_and_adds_target_volume_source(monkeypatch, fetch_k) -> None:
     score_calls: list[dict] = []
 
     def doc(chunk_id: str, volume_index: int, text: str) -> Document:
@@ -112,13 +114,15 @@ def test_retrieval_keeps_global_search_and_adds_target_volume_source(monkeypatch
         "第3卷温水发生了什么",
         query_plan=_query_plan(target_volume_index=3),
         top_k=3,
+        fetch_k=fetch_k,
         expand_neighbors=False,
         exact_keyword_first=False,
         min_hybrid_score=0.0,
+        rerank_enabled=False,
     )
 
     assert score_calls == [
-        {"k": 40, "filter": None, "where_document": None},
+        {"k": fetch_k, "filter": None, "where_document": None},
         {"k": 12, "filter": {"volume_index": 3}, "where_document": None},
         {
             "k": 8,

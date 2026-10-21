@@ -114,6 +114,26 @@ RAG_CHROMA_DB_DIR=chroma_db
 5. 在右侧查看检索证据,固定有用的上下文用于追问。
 6. 需要跨机器迁移时,导出 / 导入建库包。
 
+### Late chunking 试验
+
+安装本地编码所需的可选依赖：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[late-chunking]"
+```
+
+设置 `RAG_EMBEDDING_MODE=late_chunking` 后，建库先编码完整章节的长窗口，再按现有 chunk 的字符范围汇聚 token 向量。默认使用本地 `BAAI/bge-m3`，窗口为 7,000 token、窗口重叠 500 token，权重缓存目录为 `cache/hf/hub`。编码器只读取已有缓存，不自动下载模型；缓存缺失时会报错。查询和合成角色索引采用同一模型的独立 mean pooling。
+
+可以先从已有预处理产物取一个章节，建立独立试验库并做一次纯向量检索：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/build_late_chunking_db.py --corpus "魔戒" --chapters 1 --question "谁拿走了钥匙？"
+```
+
+脚本默认写入 `chroma_db_late_trial`，不修改预处理产物、不调用 LLM 或远程 embedding / rerank API，并拒绝覆盖已有非空目录。再次试验时用 `--db-path` 指定新的目录；用 `--processed-dir` 可指定已有产物位置。CPU 编码长窗口可能耗时较长。
+
+现有主库不会自动转换。原有 CLS / API 向量与 late chunking 的 mean pooling 向量不能混入同一集合，需要独立新库或明确重建。mean pooling 方案目前是实验接入，尚未证明检索效果优于原有方案，应使用同一组问题比较召回结果后再决定是否切换主库。
+
 ## 开发
 
 跑测试:

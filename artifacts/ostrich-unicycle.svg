@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="740" viewBox="0 0 900 740" role="img" aria-labelledby="title description">
+  <title id="title">撑伞骑独轮车的鸵鸟</title>
+  <desc id="description">一只面朝左的鸵鸟骑着独轮车，右翅膀握着一把珊瑚红色的伞。车轮旋转，双腿交替踩踏，羽毛和雨伞轻轻摇晃。</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#f6f2e8"/>
+      <stop offset="1" stop-color="#e7eee7"/>
+    </linearGradient>
+    <linearGradient id="canopy" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#ed8b72"/>
+      <stop offset="1" stop-color="#c65551"/>
+    </linearGradient>
+    <linearGradient id="feathers" x2="0.7" y2="1">
+      <stop stop-color="#384b52"/>
+      <stop offset="1" stop-color="#1e3038"/>
+    </linearGradient>
+    <pattern id="road" width="160" height="22" patternUnits="userSpaceOnUse">
+      <path d="M15 12h33 M102 5h12" stroke="#b8c8bb" stroke-width="3" stroke-linecap="round"/>
+    </pattern>
+    <clipPath id="road-clip"><rect x="110" y="620" width="680" height="35" rx="16"/></clipPath>
+    <filter id="soft"><feGaussianBlur stdDeviation="6"/></filter>
+  </defs>
+
+  <!-- 独立 SVG：使用浏览器原生动画，无需脚本或外部资源。 -->
+  <rect width="900" height="740" rx="32" fill="url(#sky)"/>
+  <circle cx="248" cy="145" r="49" fill="#ead9aa" opacity="0.65"/>
+  <g fill="#fffdf5" opacity="0.8">
+    <path d="M100 270c-10-26 20-46 39-30 7-36 54-38 65-9 25-10 45 9 40 27H100Z"/>
+    <path d="M676 212c-4-19 18-29 31-19 8-25 43-24 51-3 21-7 37 9 32 22Z"/>
+  </g>
+  <path d="M76 607c115-35 218-8 327-16s228-38 421 10v67H76Z" fill="#dbe5d9"/>
+  <path d="M111 623H789" stroke="#abbfaf" stroke-width="3" stroke-linecap="round"/>
+  <g clip-path="url(#road-clip)">
+    <rect x="-50" y="626" width="1100" height="25" fill="url(#road)">
+      <animateTransform attributeName="transform" type="translate" from="0 0" to="160 0" dur="1.4s" repeatCount="indefinite"/>
+    </rect>
+  </g>
+  <ellipse cx="454" cy="630" rx="105" ry="10" fill="#657b70" opacity="0.16" filter="url(#soft)">
+    <animate attributeName="rx" values="105;98;105" dur="1.4s" repeatCount="indefinite"/>
+  </ellipse>
+
+  <!-- 车轮向左滚动，辐条绕轮轴逆时针旋转。 -->
+  <g>
+    <circle cx="448" cy="548" r="73" fill="#edf2e9" stroke="#273c43" stroke-width="10"/>
+    <circle cx="448" cy="548" r="65" fill="none" stroke="#99b9b2" stroke-width="3"/>
+    <g stroke="#7b9995" stroke-width="2.5">
+      <path d="M448 483v130 M383 548h130 M402 502l92 92 M402 594l92-92 M423 488l50 120 M388 523l120 50 M388 573l120-50 M423 608l50-120"/>
+      <circle cx="448" cy="548" r="60" fill="none" stroke="#e1bd83" stroke-dasharray="7 370" stroke-width="4"/>
+      <animateTransform attributeName="transform" type="rotate" from="0 448 548" to="-360 448 548" dur="1.4s" repeatCount="indefinite"/>
+    </g>
+    <path d="M448 548V418" stroke="#28454c" stroke-width="12" stroke-linecap="round"/>
+    <path d="M452 538V428" stroke="#739b99" stroke-width="4" stroke-linecap="round"/>
+    <path d="M421 417q28 9 58-1" fill="none" stroke="#243840" stroke-width="14" stroke-linecap="round"/>
+  </g>
+
+  <!-- 远侧腿先绘制；两只脚与相差半圈的曲柄同步。 -->
+  <path d="M464 401Q513 463 410 548" fill="none" stroke="#be9379" stroke-width="13" stroke-linecap="round">
+    <animate attributeName="d" dur="1.4s" repeatCount="indefinite" values="M464 401Q513 463 410 548;M464 401Q516 473 421 575;M464 401Q535 481 448 586;M464 401Q545 473 475 575;M464 401Q547 454 486 548;M464 401Q523 433 475 521;M464 401Q498 438 448 510;M464 401Q506 448 421 521;M464 401Q513 463 410 548"/>
+  </path>
+  <g>
+    <path d="M-13-1H14" stroke="#395158" stroke-width="7" stroke-linecap="round"/>
+    <path d="M8-6q-16 0-30 7q-5 4 2 5H15" fill="#be9379" stroke="#ad8068" stroke-width="2" stroke-linejoin="round"/>
+    <animateTransform attributeName="transform" type="translate" dur="1.4s" repeatCount="indefinite" values="410 548;421 575;448 586;475 575;486 548;475 521;448 510;421 521;410 548"/>
+  </g>
+
+  <g>
+    <animateTransform attributeName="transform" type="translate" values="0 0;0 -3;0 0" dur="0.7s" repeatCount="indefinite"/>
+    <!-- 白色尾羽和圆润的深色身体。 -->
+    <g fill="#fffaf0" stroke="#d6d9cd" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M531 341q48-49 72-26q-6 24-48 45q58-22 65-1q-13 29-68 30q50 3 49 25q-31 12-76-20Z"/>
+      <path d="M548 357l40-26M554 376l43-13M550 389l36 13" fill="none"/>
+    </g>
+    <ellipse cx="459" cy="365" rx="96" ry="61" fill="url(#feathers)" transform="rotate(-7 459 365)"/>
+    <path d="M384 366q-2 43 57 56q52 9 90-22q-36 7-48-3q-29 24-45 6q-23 7-32-17Z" fill="#f5f0e3"/>
+
+    <!-- 长颈向左弯曲，鸟喙明确指向左侧。 -->
+    <path d="M387 350C357 319 364 279 341 251C322 229 305 218 306 199" fill="none" stroke="#d9ae89" stroke-width="31" stroke-linecap="round"/>
+    <path d="M381 345C357 312 364 279 337 250C317 229 301 217 302 202" fill="none" stroke="#efd1aa" stroke-width="18" stroke-linecap="round"/>
+    <path d="M283 177l-8-15M292 173l2-19M302 176l9-16" stroke="#3a4a4d" stroke-width="4" stroke-linecap="round"/>
+    <ellipse cx="293" cy="195" rx="35" ry="28" fill="#ecd0aa"/>
+    <path d="M267 195q-21-2-42 12q21 10 43 4Z" fill="#d99464" stroke="#b77a57" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M230 207h34" stroke="#995f49" stroke-width="2" stroke-linecap="round"/>
+    <ellipse cx="282" cy="187" rx="11" ry="13" fill="#fffdf5"/>
+    <ellipse cx="278" cy="189" rx="5" ry="7" fill="#263940"/>
+    <circle cx="276.5" cy="186.5" r="1.8" fill="white"/>
+    <path d="M273 170q10-5 17 0" fill="none" stroke="#3b484a" stroke-width="3" stroke-linecap="round"/>
+    <ellipse cx="300" cy="205" rx="9" ry="5" fill="#d99c83" opacity="0.7"/>
+
+    <!-- 雨伞及握住伞柄的右翅膀一起轻轻摇动。 -->
+    <g>
+      <animateTransform attributeName="transform" type="rotate" values="-2 524 309;2 524 309;-2 524 309" dur="2.8s" repeatCount="indefinite"/>
+      <path d="M575 128L536 305q-7 24-25 10q-9-7-4-16" fill="none" stroke="#344a4e" stroke-width="6" stroke-linecap="round"/>
+      <path d="M575 128L542 277" stroke="#f3e7c9" stroke-width="2" stroke-linecap="round"/>
+      <path d="M422 354C451 342 467 304 488 293C505 285 521 293 535 283C544 278 551 286 545 295C536 311 517 316 502 318C481 348 465 378 438 382Z" fill="#3b535b" stroke="#253a42" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M434 361q34-13 53-49M441 371q33-15 53-49M522 297l13-6M526 303l12-5" fill="none" stroke="#789094" stroke-width="3" stroke-linecap="round"/>
+
+      <path d="M574 119l3-15" stroke="#344a4e" stroke-width="5" stroke-linecap="round"/>
+      <path d="M421 171Q462 100 576 117Q675 127 718 206Q692 185 666 198Q644 173 613 186Q586 162 556 176Q525 152 496 164Q459 147 421 171Z" fill="url(#canopy)" stroke="#b85952" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M576 117Q517 111 496 164Q525 152 556 176Q557 137 576 117Z" fill="#f6af8e" opacity="0.78"/>
+      <path d="M576 117Q622 137 666 198Q692 185 718 206Q675 127 576 117Z" fill="#f1a080" opacity="0.72"/>
+      <g fill="none" stroke="#af514b" stroke-width="2" opacity="0.6">
+        <path d="M421 171Q492 112 576 117Q520 114 496 164M576 117q-18 22-20 59M576 117q20 26 37 69M576 117q54 23 90 81"/>
+      </g>
+      <path d="M428 163Q477 115 548 116" fill="none" stroke="#ffd4b3" stroke-width="4" stroke-linecap="round" opacity="0.6"/>
+    </g>
+  </g>
+
+  <!-- 近侧腿及曲柄，采样位置与另一条腿保持半圈相位差。 -->
+  <path d="M437 410Q399 462 486 548" fill="none" stroke="#e8bd93" stroke-width="14" stroke-linecap="round">
+    <animate attributeName="d" dur="1.4s" repeatCount="indefinite" values="M437 410Q399 462 486 548;M437 410Q388 442 475 521;M437 410Q379 438 448 510;M437 410Q374 450 421 521;M437 410Q372 468 410 548;M437 410Q380 482 421 575;M437 410Q397 489 448 586;M437 410Q409 477 475 575;M437 410Q399 462 486 548"/>
+  </path>
+  <g fill="none" stroke="#36535b" stroke-width="7" stroke-linecap="round">
+    <path d="M410 548h76"/>
+    <animateTransform attributeName="transform" type="rotate" from="0 448 548" to="-360 448 548" dur="1.4s" repeatCount="indefinite"/>
+  </g>
+  <circle cx="448" cy="548" r="10" fill="#e4b77e" stroke="#29444c" stroke-width="4"/>
+  <g>
+    <path d="M-14 3H14" stroke="#2d474f" stroke-width="7" stroke-linecap="round"/>
+    <path d="M8-6q-18-1-31 8q-5 4 2 5H17" fill="#e8bd93" stroke="#c69772" stroke-width="2" stroke-linejoin="round"/>
+    <animateTransform attributeName="transform" type="translate" dur="1.4s" repeatCount="indefinite" values="486 548;475 521;448 510;421 521;410 548;421 575;448 586;475 575;486 548"/>
+  </g>
+
+  <!-- 向右飘动的短风线，让朝左行进的方向更清楚。 -->
+  <g fill="none" stroke="#a4b8ad" stroke-width="3" stroke-linecap="round" opacity="0.65">
+    <path d="M653 370h38M676 387h22M638 422h34">
+      <animate attributeName="opacity" values="0.25;0.8;0.25" dur="1.4s" repeatCount="indefinite"/>
+      <animateTransform attributeName="transform" type="translate" values="0 0;14 0;0 0" dur="1.4s" repeatCount="indefinite"/>
+    </path>
+  </g>
+</svg>

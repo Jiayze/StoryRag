@@ -1,0 +1,159 @@
+{
+  "pipeline_version": "heavy-preprocess-v7-ds",
+  "generated_at": "2026-07-01T02:51:29.905765+00:00",
+  "document_count": 7,
+  "chapter_count": 267,
+  "chunk_count": 3801,
+  "relation_count": 55,
+  "documents": [
+    {
+      "doc_id": "doc_da2ea8a0388ccb94a4cfd5bd",
+      "doc_name": "卷一 权力的游戏.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/卷一 权力的游戏.txt",
+      "raw_sha1": "9db2363c1841a2dc8b3934554c2d3fed60ef81a4",
+      "normalized_sha1": "d0a1890b0f1f8862e67dcaaad5ffe83157b812fb",
+      "chapter_count": 71,
+      "chunk_count": 816,
+      "volume_id": "doc_da2ea8a0388ccb94a4cfd5bd",
+      "volume_label": "卷一 权力的游戏",
+      "volume_index": 1
+    },
+    {
+      "doc_id": "doc_b4578bb408ec43c764e1bef6",
+      "doc_name": "卷三 冰雨的风暴.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/卷三 冰雨的风暴.txt",
+      "raw_sha1": "5bb70816d19a1d131be06acb6fbac2ef63bde63f",
+      "normalized_sha1": "906f92e33b200daa10e09baad4d2e7c2e54780c3",
+      "chapter_count": 78,
+      "chunk_count": 1091,
+      "volume_id": "doc_b4578bb408ec43c764e1bef6",
+      "volume_label": "卷三 冰雨的风暴",
+      "volume_index": 3
+    },
+    {
+      "doc_id": "doc_c692e049f869d083166c230e",
+      "doc_name": "卷二 列王的纷争.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/卷二 列王的纷争.txt",
+      "raw_sha1": "ba67cbfb74f3285f6431f689b360cec340de754f",
+      "normalized_sha1": "c27dea87ea0c075f0b55e08228a62a5c707c5b9d",
+      "chapter_count": 67,
+      "chunk_count": 853,
+      "volume_id": "doc_c692e049f869d083166c230e",
+      "volume_label": "卷二 列王的纷争",
+      "volume_index": 2
+    },
+    {
+      "doc_id": "doc_dde25c070cc5ee49788fb9cd",
+      "doc_name": "卷四 群鸦的盛宴.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/卷四 群鸦的盛宴.txt",
+      "raw_sha1": "9406ada680cf8395eb75aa33319e3aad59763d8a",
+      "normalized_sha1": "149def6fda6be7cc63d3eea2d37f5bd1a42214ed",
+      "chapter_count": 43,
+      "chunk_count": 774,
+      "volume_id": "doc_dde25c070cc5ee49788fb9cd",
+      "volume_label": "卷四 群鸦的盛宴",
+      "volume_index": 4
+    },
+    {
+      "doc_id": "doc_bc8873e987eb5231b558f7bc",
+      "doc_name": "番外1 雇佣骑士.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/番外1 雇佣骑士.txt",
+      "raw_sha1": "c0755725a5aa6f2c45a79deca602f77ff8d84fe6",
+      "normalized_sha1": "52e22d72c12188eade332f50294e6038de2eba0a",
+      "chapter_count": 6,
+      "chunk_count": 65,
+      "volume_id": "doc_bc8873e987eb5231b558f7bc",
+      "volume_label": "番外1 雇佣骑士",
+      "volume_index": 5
+    },
+    {
+      "doc_id": "doc_2ce169c873ba50e0ea76d1e9",
+      "doc_name": "番外2 效忠剑士.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/番外2 效忠剑士.txt",
+      "raw_sha1": "fb230f0004911065bf2259994ddb936b7258e39d",
+      "normalized_sha1": "fcf2b8a33251c855b4cf00d7a1f49195c688ec33",
+      "chapter_count": 1,
+      "chunk_count": 102,
+      "volume_id": "doc_2ce169c873ba50e0ea76d1e9",
+      "volume_label": "番外2 效忠剑士",
+      "volume_index": 6
+    },
+    {
+      "doc_id": "doc_ee586ba6ea3fa7928123d4d7",
+      "doc_name": "番外3 神秘骑士.txt",
+      "corpus_name": "冰与火之歌",
+      "relative_path": "冰与火之歌/番外3 神秘骑士.txt",
+      "raw_sha1": "bf0b6ea51c984bf89341d8498b1190035986d2d2",
+      "normalized_sha1": "e7adeb218727e3bee3349f06690058b49631d165",
+      "chapter_count": 1,
+      "chunk_count": 100,
+      "volume_id": "doc_ee586ba6ea3fa7928123d4d7",
+      "volume_label": "番外3 神秘骑士",
+      "volume_index": 7
+    }
+  ],
+  "volumes": [
+    {
+      "volume_id": "doc_da2ea8a0388ccb94a4cfd5bd",
+      "volume_label": "卷一 权力的游戏",
+      "volume_index": 1,
+      "doc_id": "doc_da2ea8a0388ccb94a4cfd5bd",
+      "doc_name": "卷一 权力的游戏.txt",
+      "relative_path": "冰与火之歌/卷一 权力的游戏.txt"
+    },
+    {
+      "volume_id": "doc_c692e049f869d083166c230e",
+      "volume_label": "卷二 列王的纷争",
+      "volume_index": 2,
+      "doc_id": "doc_c692e049f869d083166c230e",
+      "doc_name": "卷二 列王的纷争.txt",
+      "relative_path": "冰与火之歌/卷二 列王的纷争.txt"
+    },
+    {
+      "volume_id": "doc_b4578bb408ec43c764e1bef6",
+      "volume_label": "卷三 冰雨的风暴",
+      "volume_index": 3,
+      "doc_id": "doc_b4578bb408ec43c764e1bef6",
+      "doc_name": "卷三 冰雨的风暴.txt",
+      "relative_path": "冰与火之歌/卷三 冰雨的风暴.txt"
+    },
+    {
+      "volume_id": "doc_dde25c070cc5ee49788fb9cd",
+      "volume_label": "卷四 群鸦的盛宴",
+      "volume_index": 4,
+      "doc_id": "doc_dde25c070cc5ee49788fb9cd",
+      "doc_name": "卷四 群鸦的盛宴.txt",
+      "relative_path": "冰与火之歌/卷四 群鸦的盛宴.txt"
+    },
+    {
+      "volume_id": "doc_bc8873e987eb5231b558f7bc",
+      "volume_label": "番外1 雇佣骑士",
+      "volume_index": 5,
+      "doc_id": "doc_bc8873e987eb5231b558f7bc",
+      "doc_name": "番外1 雇佣骑士.txt",
+      "relative_path": "冰与火之歌/番外1 雇佣骑士.txt"
+    },
+    {
+      "volume_id": "doc_2ce169c873ba50e0ea76d1e9",
+      "volume_label": "番外2 效忠剑士",
+      "volume_index": 6,
+      "doc_id": "doc_2ce169c873ba50e0ea76d1e9",
+      "doc_name": "番外2 效忠剑士.txt",
+      "relative_path": "冰与火之歌/番外2 效忠剑士.txt"
+    },
+    {
+      "volume_id": "doc_ee586ba6ea3fa7928123d4d7",
+      "volume_label": "番外3 神秘骑士",
+      "volume_index": 7,
+      "doc_id": "doc_ee586ba6ea3fa7928123d4d7",
+      "doc_name": "番外3 神秘骑士.txt",
+      "relative_path": "冰与火之歌/番外3 神秘骑士.txt"
+    }
+  ]
+}

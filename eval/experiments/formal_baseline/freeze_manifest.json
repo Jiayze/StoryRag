@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "questions": 49,
+  "annotation_policy": "回放前逐题核对原文，49题均为开发诊断题",
+  "artifacts": {
+    "sidecar.json": "f6f58ce875fee211a939796549151d2ff7200fad459a61e9d3f6759cec1bd6f7",
+    "gold_v2.json": "d9832dc553c792eebf7e8b77753fff957f495792f70fe6ab589c3cb0b5bd2ec0",
+    "query_plans.json": "ae250e6ecebee2e3f278529dc42f91a06e1fc3de9c6796704aa9a436d119626a",
+    "collection_info.json": "cf1db9d70024c24a4415ba4dcc373dfdfda5aec51cfa0c9b5958a9ea01246258"
+  },
+  "query_plan_source": "eval\\experiments\\query_safety\\query_plans.json",
+  "query_plan_source_sha256": "ae250e6ecebee2e3f278529dc42f91a06e1fc3de9c6796704aa9a436d119626a",
+  "mapping_status": {
+    "mapped": 933,
+    "synthetic": 6
+  },
+  "answerability": {
+    "answerable": 45,
+    "ambiguous": 3,
+    "partial": 1
+  }
+}

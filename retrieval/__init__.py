@@ -6,6 +6,9 @@ from .config import (
     PROCESSED_DIR,
     RELATIONS_PATH,
     CHUNKS_PATH,
+    embedding_api_base,
+    embedding_api_key,
+    embedding_model,
 )
 from .embedding import CompatibleOpenAIEmbeddings, get_embedding_model
 from .aliases import load_alias_entries_for_corpora, relevant_alias_entries, render_alias_hints
@@ -24,8 +27,12 @@ from .query import (
 )
 from .ranking import retrieve_context
 from .vectorstore import (
+    CollectionInfo,
+    close_chroma_client,
+    close_vector_db,
     embed_query_once,
     load_vector_db,
+    read_collection_info,
     similarity_search_by_embedding,
     similarity_search_with_score_by_embedding,
 )
@@ -38,6 +45,9 @@ __all__ = [
     "PROCESSED_DIR",
     "RELATIONS_PATH",
     "CHUNKS_PATH",
+    "embedding_api_base",
+    "embedding_api_key",
+    "embedding_model",
     "CompatibleOpenAIEmbeddings",
     "load_alias_entries_for_corpora",
     "relevant_alias_entries",
@@ -65,6 +75,10 @@ __all__ = [
     "retrieve_context",
     "embed_query_once",
     "load_vector_db",
+    "CollectionInfo",
+    "read_collection_info",
+    "close_chroma_client",
+    "close_vector_db",
     "similarity_search_by_embedding",
     "similarity_search_with_score_by_embedding",
 ]

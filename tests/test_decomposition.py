@@ -127,7 +127,8 @@ def test_multi_retrieval_waits_for_all_sub_questions_before_one_answer_call(monk
 
     assert retrieval_result.query == question
     assert response.answer == "ok"
-    assert calls.events == ["plan", "retrieve:谁欠温水钱？", "retrieve:温水被欠钱的原因是什么？", "answer"]
+    assert calls.events == ["plan", f"retrieve:{question}\n本次检索关注：谁欠温水钱？",
+                            f"retrieve:{question}\n本次检索关注：温水被欠钱的原因是什么？", "answer"]
     assert [item["use_llm_enrichment"] for item in calls.retrieval_kwargs] == [False, False]
     assert calls.answer_models == ["deepseek-v4-flash"]
 

@@ -1,0 +1,20 @@
+{
+  "pipeline_version": "heavy-preprocess-v7-ds",
+  "generated_at": "2026-07-03T13:48:05.654112+00:00",
+  "document_count": 1,
+  "chapter_count": 21,
+  "chunk_count": 548,
+  "relation_count": 36,
+  "documents": [
+    {
+      "doc_id": "doc_e6d0f59e2dc938a951629ec3",
+      "doc_name": "美国众神.txt",
+      "corpus_name": "美国众神",
+      "relative_path": "美国众神/美国众神.txt",
+      "raw_sha1": "0fc9218dbcb7bc2594961e97dea6802fd4974159",
+      "normalized_sha1": "4c543e1398d1aae9b46c1a691d9d74b627e8e307",
+      "chapter_count": 21,
+      "chunk_count": 548
+    }
+  ]
+}

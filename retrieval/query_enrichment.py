@@ -11,7 +11,12 @@ from openai import OpenAI
 
 from env_loader import load_project_env
 from core import get_logger
-from llm.client import DEEPSEEK_MODEL, create_deepseek_client, normalize_deepseek_model
+from llm.client import (
+    create_deepseek_client,
+    deepseek_api_key,
+    deepseek_model,
+    normalize_deepseek_model,
+)
 from core.config import QUERY_ENRICHMENT_CACHE_DIR, query_enrichment_enabled
 
 
@@ -21,10 +26,14 @@ load_project_env()
 logger = get_logger(__name__)
 
 
-# 查询增强模型名保留在此(默认回退到 DEEPSEEK_MODEL,属模型层);
+# 查询增强模型名按调用实时读取(默认回退到默认 DeepSeek 模型,属模型层);
 # 开关与缓存目录已收口至 core.config。
-QUERY_ENRICHMENT_MODEL = os.getenv("RAG_QUERY_PREPROCESS_DEEPSEEK_MODEL", DEEPSEEK_MODEL)
-QUERY_ENRICHMENT_CACHE_VERSION = "v4"
+QUERY_ENRICHMENT_CACHE_VERSION = "v5"
+
+
+def query_enrichment_model() -> str:
+    """实时读取查询增强模型名;未配置时回退到默认 DeepSeek 模型。"""
+    return (os.getenv("RAG_QUERY_PREPROCESS_DEEPSEEK_MODEL") or "").strip() or deepseek_model()
 
 
 @dataclass(slots=True)
@@ -52,16 +61,19 @@ class DeepSeekQueryEnricher:
         self,
         *,
         enabled: bool | None = None,
-        model: str = QUERY_ENRICHMENT_MODEL,
+        model: str | None = None,
         cache_dir: Path = QUERY_ENRICHMENT_CACHE_DIR,
     ) -> None:
         self.enabled = query_enrichment_enabled() if enabled is None else enabled
-        self.model = normalize_deepseek_model(model)
+        self.model = normalize_deepseek_model(model or query_enrichment_model())
         self.cache_dir = cache_dir
         self._client: OpenAI | None = None
 
     def is_available(self) -> bool:
-        return self.enabled and bool(os.getenv("DEEPSEEK_API_KEY"))
+        # 用 deepseek_api_key() 而不是 os.getenv:后者会把 "   " 当成"有 key",
+        # 与 create_deepseek_client()(会 strip 后判空)结论相反,表现为
+        # "先认为可用,再在请求时抛缺少 key"。
+        return self.enabled and bool(deepseek_api_key())
 
     def enrich_query(
         self,
@@ -118,7 +130,7 @@ class DeepSeekQueryEnricher:
 
 
 def build_query_enricher(enabled: bool | None = None, *, model: str | None = None) -> DeepSeekQueryEnricher | None:
-    enricher = DeepSeekQueryEnricher(enabled=enabled, model=model or QUERY_ENRICHMENT_MODEL)
+    enricher = DeepSeekQueryEnricher(enabled=enabled, model=model or query_enrichment_model())
     if not enricher.is_available():
         return None
     return enricher
@@ -144,7 +156,9 @@ def _system_prompt() -> str:
         "Allowed query_modes: fact, relation, causal, chapter_locator, first_appearance, character_list, open_ended.\n"
         "Set is_open_ended=true when the user asks for interpretation, analysis, motivations, themes,评价,看法,原因, or other broad explanatory questions that may need synthesis across evidence.\n"
         "Also decide whether this question requires multiple independent RAG searches. Use should_decompose=true only for exhaustive, exclusivity, comparison, set-membership, or clearly multi-part questions.\n"
-        "When should_decompose=true, provide 2 to 6 concrete sub_questions. Each must be independently searchable and preserve the user's entities. For a simple fact or single causal question, set should_decompose=false and return an empty sub_questions list.\n"
+        "When should_decompose=true, provide 2 to 6 sub_questions by copying continuous question clauses verbatim from the original query. Do not paraphrase or replace pronouns with guessed names. The retrieval caller will preserve the full original question as context for every clause.\n"
+        "Do not create a follow-up request that the user did not ask. A request for a teacher list does not ask what each teacher did. Preserve who speaks to whom and whose name, nickname, action, or relationship is asked.\n"
+        "For a simple fact, a single list request, or a single causal question, set should_decompose=false and return an empty sub_questions list.\n"
         "Treat the user's narrative setup as claims to be verified, not as ground truth.\n"
         "Extract the smallest neutral core question for retrieval, and separate any factual premises the user assumed.\n"
         "If you cannot reliably infer a field, return an empty string or empty list. Never output placeholders like unknown, none, or n/a.\n"

@@ -29,7 +29,7 @@ def _patch_corpus_build(monkeypatch, tmp_path, events: list[object], *, add_erro
     monkeypatch.setattr(service, "_load_or_create_vector_db", lambda *_args, **_kwargs: vector_db)
     monkeypatch.setattr(service, "_existing_corpus_document_ids", lambda *_args: ["old", "new"])
 
-    def add_documents(_vector_db, _documents) -> None:
+    def add_documents(_vector_db, _documents, **_kwargs) -> None:
         events.append("add")
         if add_error is not None:
             raise add_error

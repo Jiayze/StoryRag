@@ -1,0 +1,211 @@
+{
+  "source_paths": {
+    "chroma_db": "C:\\Users\\31437\\PycharmProjects\\StoryRag\\chroma_db",
+    "processed": "C:\\Users\\31437\\PycharmProjects\\StoryRag\\processed"
+  },
+  "config": {
+    "RAG_CHROMA_DB_DIR": "chroma_db",
+    "RAG_CHROMA_COLLECTION": "langchain",
+    "RAG_PROCESSED_DIR": "processed",
+    "RAG_DOC_DIR": "docs",
+    "RAG_EMBEDDING_MODEL": "BAAI/bge-m3",
+    "RAG_PREPROCESS_CHUNK_SIZE": "500",
+    "RAG_PREPROCESS_CHUNK_OVERLAP": "80",
+    "RAG_PREPROCESS_USE_DEEPSEEK": "false",
+    "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": "true",
+    "RAG_TOP_K": "10",
+    "RAG_FETCH_K": "56",
+    "RAG_KEYWORD_FETCH_K": "8",
+    "RAG_MAX_KEYWORDS": "6",
+    "RAG_DENSE_WEIGHT": "0.55",
+    "RAG_LEXICAL_WEIGHT": "0.20",
+    "RAG_METADATA_WEIGHT": "0.15",
+    "RAG_SUMMARY_WEIGHT": "0.10",
+    "RAG_RELATION_WEIGHT": "0.12",
+    "RAG_POSITION_WEIGHT": "0.0",
+    "RAG_MIN_HYBRID_SCORE": "0.0",
+    "RAG_EXACT_KEYWORD_FIRST": "false",
+    "RAG_RERANK_ENABLED": "true",
+    "RAG_RERANK_WEIGHT": "1.0",
+    "RAG_RERANK_TOP_N": "120",
+    "RAG_RERANK_FUSION": "blend",
+    "RAG_RERANK_MODEL": "BAAI/bge-reranker-v2-m3",
+    "RAG_KNOWN_PERSON_MIN_FREQ": "3"
+  },
+  "files": {
+    "chroma_db": {
+      "0d298c09-cc86-41da-b4a4-701d8931b121/data_level0.bin": {
+        "bytes": 59041368,
+        "sha256": "8dcf517b383d396f4fa6f8bff54e43d46eda67b7d16332597b1efa3403eb849d"
+      },
+      "0d298c09-cc86-41da-b4a4-701d8931b121/header.bin": {
+        "bytes": 100,
+        "sha256": "2a5501fc0475d3dc172c3e007b5ac555e67d3dabe4b3ec6578ed3932214ca769"
+      },
+      "0d298c09-cc86-41da-b4a4-701d8931b121/index_metadata.pickle": {
+        "bytes": 664320,
+        "sha256": "1006da66a02315cb3ca9fa1ece4d9a30b46e42006e6e88bbc85013b5c51c7dbc"
+      },
+      "0d298c09-cc86-41da-b4a4-701d8931b121/length.bin": {
+        "bytes": 55752,
+        "sha256": "d8a89515220f23edac17a4a41c4ee5aed825c355794694bb66dab9fc47148df2"
+      },
+      "0d298c09-cc86-41da-b4a4-701d8931b121/link_lists.bin": {
+        "bytes": 120420,
+        "sha256": "01405946f944c8590a1b9beba22ad0e92ea58cce5cc7247869f8698fe61ae512"
+      },
+      "7570d75e-d6b7-4c8d-a938-cbaa1d0aefb8/data_level0.bin": {
+        "bytes": 11267760,
+        "sha256": "414311732ee1434ea32d0415371542fcf06b62713779583911b4d0c1c89d5703"
+      },
+      "7570d75e-d6b7-4c8d-a938-cbaa1d0aefb8/header.bin": {
+        "bytes": 100,
+        "sha256": "50e6c592d969be1a02fb801eb9be92f360d87d56175e2e371d5da1a0dd6dd255"
+      },
+      "7570d75e-d6b7-4c8d-a938-cbaa1d0aefb8/index_metadata.pickle": {
+        "bytes": 212936,
+        "sha256": "08ef92a29025955d4bf7a62dc6c29fd47a35ad99f287993bd3d67dd784d97896"
+      },
+      "7570d75e-d6b7-4c8d-a938-cbaa1d0aefb8/length.bin": {
+        "bytes": 10640,
+        "sha256": "36b91780a4ec2f5ea5a4e20174c8987d4a62007cf75ceb2ec46962f0418119b3"
+      },
+      "7570d75e-d6b7-4c8d-a938-cbaa1d0aefb8/link_lists.bin": {
+        "bytes": 22744,
+        "sha256": "4f00922b0db16093a80a517c506c88a6ce54fb679f4ae3f9e5b94af0f0380182"
+      },
+      "chroma.sqlite3": {
+        "bytes": 190746624,
+        "sha256": "a5bedaba1986362db87eeafcf648ae86c1e878e8f9b2df57dc60118a61577126"
+      }
+    },
+    "processed": {
+      "aliases.json": {
+        "bytes": 245,
+        "sha256": "40c6cd59bb32ff64ee6355185a7aff80b764d600f8c436731fe5b339ac3c0ced"
+      },
+      "chapters.jsonl": {
+        "bytes": 488162,
+        "sha256": "a3cf2ff1afbb538532bc99a58411076f40d982f9714822762f7fa4130e60cae1"
+      },
+      "chunks.jsonl": {
+        "bytes": 1641061,
+        "sha256": "cf72ad6dfbe39849e6fa5b6d02b7df2a933cf6aaad1a3a40d66f4d640f21dfe5"
+      },
+      "corpora/冰与火之歌/chapters.jsonl": {
+        "bytes": 7649647,
+        "sha256": "52b5de5e0693a2dda1fa8d0aed9dbb418d93c10b2e33942cb7c7fe89a5aba9f1"
+      },
+      "corpora/冰与火之歌/chunks.jsonl": {
+        "bytes": 18503386,
+        "sha256": "8192000b727a3b4833bdf792d0661bf3a2012e6e0e137e62cdbdb96a6fdf2361"
+      },
+      "corpora/冰与火之歌/documents.jsonl": {
+        "bytes": 5679,
+        "sha256": "7080b6ba2cd3e5367a73c7775e2509b935b9465b6cd13abce59240522cfee345"
+      },
+      "corpora/冰与火之歌/manifest.json": {
+        "bytes": 6139,
+        "sha256": "8cd0f26880205e8773bf5ef12a7aba3a8d36545eeb4b6c9f34e517b3357d258a"
+      },
+      "corpora/冰与火之歌/relations.jsonl": {
+        "bytes": 28452,
+        "sha256": "154c17408dea39dac6023473a36d56fcac7a681c9f20c6faedb568df3b2a5429"
+      },
+      "corpora/哈利波特/chapters.jsonl": {
+        "bytes": 480297,
+        "sha256": "367a89a80bf7332bb253c6cdb6af248e77a8cf5971c5325a508421cc67c0b9f4"
+      },
+      "corpora/哈利波特/chunks.jsonl": {
+        "bytes": 1627289,
+        "sha256": "05ba5c005e9c71ac0c5142e4212e7c1dc34582bb623483c41d4d6f36169f546b"
+      },
+      "corpora/哈利波特/documents.jsonl": {
+        "bytes": 751,
+        "sha256": "6c8e0bb5a0f8709574f3705ffa0f128122579ef9c242f4f36be3ea0af29ef5fb"
+      },
+      "corpora/哈利波特/manifest.json": {
+        "bytes": 638,
+        "sha256": "7c0f6ea122615b8aa3076fea79fac1e4f00f5eb0cdf84f5211dde24a922b682a"
+      },
+      "corpora/哈利波特/relations.jsonl": {
+        "bytes": 243641,
+        "sha256": "60a1f778aa1bb1af54ab5bba489a3e61b7a2b603628b058bce807f8879924fa5"
+      },
+      "corpora/美国众神/chapters.jsonl": {
+        "bytes": 1087311,
+        "sha256": "cca3f4b0668443548bfd7dfa548536d2b8903020dd9eca785e65547066fcbd2c"
+      },
+      "corpora/美国众神/chunks.jsonl": {
+        "bytes": 2620364,
+        "sha256": "d4aa974e8f0a074a545f067dd63b3a7b6d9a622c9477f54262afdc8bfcd71eb4"
+      },
+      "corpora/美国众神/documents.jsonl": {
+        "bytes": 686,
+        "sha256": "d08120b94e16577ce0321e42a339902939b82665e9aec912792b710badf1e76e"
+      },
+      "corpora/美国众神/manifest.json": {
+        "bytes": 611,
+        "sha256": "6f113d71bb52cc1fbe3dcdc6828bdf53402d731c5055cca7f25d20a7b0b2dc2e"
+      },
+      "corpora/美国众神/relations.jsonl": {
+        "bytes": 18244,
+        "sha256": "d6e372c24e8804998e35e4814fc7460c97aba10cfd26b2127cf0ad7b5d8c0ed5"
+      },
+      "corpora/败犬女主太多啦/chapters.jsonl": {
+        "bytes": 2907836,
+        "sha256": "2d89775cc11565a976497eeac8d0c2c3a5c4410317ecfa1ee93eece8fff29ebf"
+      },
+      "corpora/败犬女主太多啦/chunks.jsonl": {
+        "bytes": 9018621,
+        "sha256": "ce7959990c04bdcfa66c0aadb4a567f984f913f5f2ddb0f560bae02a9fce10e7"
+      },
+      "corpora/败犬女主太多啦/documents.jsonl": {
+        "bytes": 6287,
+        "sha256": "78ad5652214bc2eb01bc97a7dabd92fa8dc91c0c508440e969511da8b9fd85f5"
+      },
+      "corpora/败犬女主太多啦/manifest.json": {
+        "bytes": 3694,
+        "sha256": "ee62a06c0da24e36429da8506ab8415ed69156dc37c6cefafa8364a8a8b969c4"
+      },
+      "corpora/败犬女主太多啦/relations.jsonl": {
+        "bytes": 951034,
+        "sha256": "e7ea056ae9c60457aa1cc45752d31f54f96a3d9c6768ad22a17ae64a17a5bd6b"
+      },
+      "corpora/魔戒/chapters.jsonl": {
+        "bytes": 2510177,
+        "sha256": "b58416a40165ada427fdeb3c4dc1a928969b3d37286e18d8f9ff00ff2d82a8a6"
+      },
+      "corpora/魔戒/chunks.jsonl": {
+        "bytes": 6093415,
+        "sha256": "efc434ba420d260b0a6dd596a9924c950df95e5e6d2578c7f6e99d5f9ee381ca"
+      },
+      "corpora/魔戒/documents.jsonl": {
+        "bytes": 2238,
+        "sha256": "5d290a8ad432c6994ce77875f9e4c7de68cbcefe4ca8d362b06b3f8c06d6cfc1"
+      },
+      "corpora/魔戒/manifest.json": {
+        "bytes": 1531,
+        "sha256": "cad7ca55971f1519c72c8c3e5407376298daf8cb00a123202c8a881b78073b2c"
+      },
+      "corpora/魔戒/relations.jsonl": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "documents.jsonl": {
+        "bytes": 1138,
+        "sha256": "9de44b20412e06d1bf9381472d0aad77405484fdeea7d6c92fce0262865342ee"
+      },
+      "manifest.json": {
+        "bytes": 14099,
+        "sha256": "8625e5898e993f9cc80d9458a27ccb303a1c73d46d38f55c7caef21aa924a164"
+      },
+      "relations.jsonl": {
+        "bytes": 285349,
+        "sha256": "f25a59cdea067ab34cb3726bea7075a7daca64477f8ac216db21fd40c7e36497"
+      }
+    }
+  },
+  "content_sha256": "e2d76dad690de74dc6bee6805503eae8edbf72ccb26b305c81311d165a0cc5e8",
+  "consistency": "全部源文件复制前后及副本的逐文件SHA256一致"
+}

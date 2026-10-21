@@ -1,0 +1,12 @@
+{
+  "model": "gemini-3.1-pro-high",
+  "synthetic_only": true,
+  "items": 12,
+  "prompt_chars": 5225,
+  "prompt_sha256": "4986401bfbc4115a2c1ff5ed921cc06c47a6afb4c8359335ce0ef8054d7f0679",
+  "maximum_calls": 1,
+  "timeout_seconds": 180,
+  "tools_allowed": false,
+  "previous_logical_prompt_sha256": "c03ead92ed3727d9198a3dd7531594fc5c32eadea98f1e3ef990730d55eaf9a1",
+  "line_ending_note": "原始调用文件保留Windows CRLF；修正摘要为实际文件字节，未重新生成提示或重发请求。"
+}

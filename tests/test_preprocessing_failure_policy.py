@@ -62,14 +62,14 @@ def test_preprocess_fallback_is_disabled_by_default(monkeypatch) -> None:
 
 
 def test_missing_api_key_aborts_before_preprocessing(monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
 
     with pytest.raises(RuntimeError, match="API_KEY is missing"):
         build_enricher(enabled=True, allow_fallback=False)
 
 
 def test_missing_api_key_is_marked_degraded_when_fallback_is_allowed(monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     enricher = build_enricher(enabled=True, allow_fallback=True)
 
     assert enricher is not None
@@ -77,7 +77,7 @@ def test_missing_api_key_is_marked_degraded_when_fallback_is_allowed(monkeypatch
 
 
 def test_insufficient_balance_aborts_immediately(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     enricher, completions = _enricher(
         tmp_path,
         [FakeAPIError("Insufficient Balance", status_code=402)],
@@ -92,7 +92,7 @@ def test_insufficient_balance_aborts_immediately(tmp_path, monkeypatch) -> None:
 
 
 def test_insufficient_balance_uses_fallback_only_when_explicitly_allowed(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     enricher, completions = _enricher(
         tmp_path,
         [FakeAPIError("Insufficient Balance", status_code=402)],
@@ -108,7 +108,7 @@ def test_insufficient_balance_uses_fallback_only_when_explicitly_allowed(tmp_pat
 
 
 def test_retryable_failure_aborts_after_retry_limit(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     monkeypatch.setattr(enrichment_module.time, "sleep", lambda _seconds: None)
     enricher, completions = _enricher(
         tmp_path,
@@ -123,7 +123,7 @@ def test_retryable_failure_aborts_after_retry_limit(tmp_path, monkeypatch) -> No
 
 
 def test_successful_enrichment_is_cached_and_reused(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     enricher, completions = _enricher(
         tmp_path,
         [{"summary": "摘要", "keywords": ["测试"], "persons": ["甲"]}],
@@ -140,7 +140,7 @@ def test_successful_enrichment_is_cached_and_reused(tmp_path, monkeypatch) -> No
 
 
 def test_cancelled_enrichment_does_not_call_api(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(enrichment_module, "DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     cancel_event = Event()
     cancel_event.set()
     enricher, completions = _enricher(tmp_path, [{"keywords": ["测试"]}], allow_fallback=False)
@@ -150,3 +150,26 @@ def test_cancelled_enrichment_does_not_call_api(tmp_path, monkeypatch) -> None:
         _enrich_chunk(enricher)
 
     assert completions.calls == 0
+
+
+def test_disabled_document_enrichment_preserves_local_pipeline_without_api(tmp_path, monkeypatch) -> None:
+    from preprocessing.pipeline import _load_text, preprocess_files
+
+    monkeypatch.setattr(enrichment_module, "DEEPSEEK_PREPROCESS_ENABLED", False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    def forbidden_client(_self):
+        raise AssertionError("关闭文档增强后不应创建 LLM 客户端")
+
+    monkeypatch.setattr(DeepSeekEnricher, "_client_instance", forbidden_client)
+    path = tmp_path / "第一卷 测试.txt"
+    path.write_text("第一章 开头\n" + "哈利举起魔杖，赫敏打开那扇门。" * 70 + "\n第二章 结尾\n哈利放下魔杖。", encoding="utf-8")
+    result = preprocess_files([path], base_dir=tmp_path)
+    loaded = _load_text(path, base_dir=tmp_path)
+    assert result.documents[0].metadata["llm_enrichment"] is False
+    assert [c.title for c in result.chapters] == ["第一章 开头", "第二章 结尾"]
+    original_chunks = [c for c in result.chunks if not c.metadata.get("is_synthetic_role_index")]
+    assert len(original_chunks) >= 3
+    assert all(c.keywords and c.metadata.get("volume_index") == 1 for c in original_chunks)
+    assert all(0 <= c.char_start < c.char_end <= len(loaded.normalized_text) for c in original_chunks)
+    assert all(not c.metadata.get("llm_enriched") for c in result.chunks)

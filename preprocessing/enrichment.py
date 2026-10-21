@@ -14,7 +14,14 @@ from openai import OpenAI
 
 from env_loader import load_project_env
 from core import OperationCancelled, get_logger, raise_if_cancelled
-from llm.client import DEEPSEEK_MODEL, deepseek_request_timeout, normalize_deepseek_model
+from core.http_headers import provider_headers
+from llm.client import (
+    deepseek_api_base,
+    deepseek_api_key,
+    deepseek_model,
+    deepseek_request_timeout,
+    normalize_deepseek_model,
+)
 from core.config import (
     DEEPSEEK_CHAPTER_CHAR_LIMIT,
     DEEPSEEK_CHUNK_CHAR_LIMIT,
@@ -34,12 +41,14 @@ logger = get_logger(__name__)
 _BACKOFF_BASE = 1.0
 
 
-# DeepSeek 凭证与预处理模型名保留在此(凭证/模型不集中,见 core/config.py 说明);
+# DeepSeek 凭证与预处理模型名按调用实时读取(凭证/模型不集中,见 core/config.py 说明);
 # 其余预处理 LLM 旋钮(开关、字符上限、缓存目录)已收口至 core.config。
-DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
-DEEPSEEK_API_BASE = os.getenv("DEEPSEEK_API_BASE", "https://api.deepseek.com")
-DEEPSEEK_PREPROCESS_MODEL = os.getenv("RAG_PREPROCESS_DEEPSEEK_MODEL", DEEPSEEK_MODEL)
 RELATION_TYPES = ("family", "friend", "enemy", "mentor", "helper")
+
+
+def deepseek_preprocess_model() -> str:
+    """实时读取预处理模型名;未配置时回退到默认 DeepSeek 模型。"""
+    return (os.getenv("RAG_PREPROCESS_DEEPSEEK_MODEL") or "").strip() or deepseek_model()
 
 
 @dataclass(slots=True)
@@ -69,14 +78,14 @@ class DeepSeekEnricher:
         self,
         *,
         enabled: bool | None = None,
-        model: str = DEEPSEEK_PREPROCESS_MODEL,
+        model: str | None = None,
         cache_dir: Path = PREPROCESS_CACHE_DIR,
         max_retries: int = PREPROCESS_MAX_RETRIES,
         allow_fallback: bool | None = None,
         cancel_event: Event | None = None,
     ) -> None:
         self.enabled = DEEPSEEK_PREPROCESS_ENABLED if enabled is None else enabled
-        self.model = normalize_deepseek_model(model)
+        self.model = normalize_deepseek_model(model or deepseek_preprocess_model())
         self.cache_dir = cache_dir
         self.max_retries = max(1, int(max_retries))
         self.allow_fallback = preprocess_fallback_enabled() if allow_fallback is None else bool(allow_fallback)
@@ -89,7 +98,7 @@ class DeepSeekEnricher:
         self._lock = threading.Lock()
 
     def is_available(self) -> bool:
-        return bool(self.enabled and DEEPSEEK_API_KEY)
+        return bool(self.enabled and deepseek_api_key())
 
     def enrich_chapter(
         self,
@@ -180,10 +189,12 @@ class DeepSeekEnricher:
     def _client_instance(self) -> OpenAI:
         with self._lock:
             if self._client is None:
+                base_url = deepseek_api_base()
                 self._client = OpenAI(
-                    api_key=DEEPSEEK_API_KEY,
-                    base_url=DEEPSEEK_API_BASE,
+                    api_key=deepseek_api_key(),
+                    base_url=base_url,
                     timeout=deepseek_request_timeout(),
+                    default_headers=provider_headers(base_url),
                 )
             return self._client
 
@@ -305,13 +316,13 @@ def build_enricher(
 ) -> DeepSeekEnricher | None:
     enricher = DeepSeekEnricher(
         enabled=enabled,
-        model=model or DEEPSEEK_PREPROCESS_MODEL,
+        model=model or deepseek_preprocess_model(),
         allow_fallback=allow_fallback,
         cancel_event=cancel_event,
     )
     if not enricher.enabled:
         return None
-    if not DEEPSEEK_API_KEY:
+    if not deepseek_api_key():
         message = "DeepSeek preprocessing is enabled, but DEEPSEEK_API_KEY is missing."
         if enricher.allow_fallback:
             logger.error("%s Using explicitly allowed local fallback.", message)

@@ -32,10 +32,12 @@ from retrieval import (
     CHROMA_COLLECTION_NAME,
     CHROMA_DB_DIR,
     COLLECTION_CONFIGURATION,
-    COLLECTION_METADATA,
+    close_vector_db,
     get_embedding_model,
     load_vector_db,
 )
+from retrieval.config import embedding_collection_metadata, embedding_mode
+from retrieval.vectorstore import validate_embedding_configuration
 
 
 load_project_env()
@@ -113,9 +115,9 @@ def build_vector_db_from_files(
     documents = [artifact_to_document(chunk) for chunk in result.chunks]
     _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
     if incremental:
-        vector_db = upsert_documents(documents, db_path=db_path, cancel_event=cancel_event)
+        vector_db = upsert_documents(documents, db_path=db_path, cancel_event=cancel_event, preprocessing_result=result)
     else:
-        vector_db = rebuild_vector_db(documents, db_path=db_path, cancel_event=cancel_event)
+        vector_db = rebuild_vector_db(documents, db_path=db_path, cancel_event=cancel_event, preprocessing_result=result)
     _emit_progress(progress_callback, 100, "向量库构建完成")
     return vector_db, documents
 
@@ -158,20 +160,25 @@ def build_corpus_vector_db(
     _emit_progress(progress_callback, 84, "正在加载向量库")
     raise_if_cancelled(cancel_event)
     vector_db = _load_or_create_vector_db(Path(db_path), cancel_event=cancel_event)
-    existing_ids = set(_existing_corpus_document_ids(vector_db, corpus_name))
-    new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
-    _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
-    raise_if_cancelled(cancel_event)
-    _add_documents(vector_db, documents)
-    stale_ids = sorted(existing_ids - new_ids)
-    if stale_ids:
-        _emit_progress(progress_callback, 94, f"正在清理旧 chunks：{len(stale_ids)} 条")
-        logger.info("Removing %d stale chunks for corpus '%s'.", len(stale_ids), corpus_name)
-        vector_db.delete(ids=stale_ids)
-    ensure_processed_dir(PROCESSED_DIR)
-    _emit_progress(progress_callback, 97, "正在保存预处理结果")
-    persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
-    _emit_progress(progress_callback, 100, "向量库构建完成")
+    try:
+        existing_ids = set(_existing_corpus_document_ids(vector_db, corpus_name))
+        new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
+        _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
+        raise_if_cancelled(cancel_event)
+        _add_documents(vector_db, documents, preprocessing_result=result)
+        stale_ids = sorted(existing_ids - new_ids)
+        if stale_ids:
+            _emit_progress(progress_callback, 94, f"正在清理旧 chunks：{len(stale_ids)} 条")
+            logger.info("Removing %d stale chunks for corpus '%s'.", len(stale_ids), corpus_name)
+            vector_db.delete(ids=stale_ids)
+        ensure_processed_dir(PROCESSED_DIR)
+        _emit_progress(progress_callback, 97, "正在保存预处理结果")
+        persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
+        _emit_progress(progress_callback, 100, "向量库构建完成")
+    except BaseException:
+        # 取消/异常时把已经打开的客户端关掉,否则句柄一直留到进程退出
+        _close_vector_db(vector_db)
+        raise
     return vector_db, documents
 
 
@@ -210,72 +217,77 @@ def update_corpus_vector_db_incremental(
             changed_paths.append(path)
 
     vector_db = _load_or_create_vector_db(Path(db_path), cancel_event=cancel_event)
-    if not changed_paths:
-        _emit_progress(progress_callback, 100, "没有文件变化，增量更新完成")
-        return vector_db, [], {
-            "added_files": 0,
-            "updated_files": 0,
-            "skipped_files": len(skipped_paths),
-            "new_chunks": 0,
-            "role_index_rebuilt": False,
-        }
+    try:
+        if not changed_paths:
+            _emit_progress(progress_callback, 100, "没有文件变化，增量更新完成")
+            return vector_db, [], {
+                "added_files": 0,
+                "updated_files": 0,
+                "skipped_files": len(skipped_paths),
+                "new_chunks": 0,
+                "role_index_rebuilt": False,
+            }
 
-    result = preprocess_files(
-        changed_paths,
-        base_dir=doc_dir,
-        volume_metadata_by_relative_path=_incremental_volume_plan(existing, changed_paths, doc_dir),
-        use_llm_enrichment=use_llm_enrichment,
-        llm_model=llm_model,
-        progress_callback=progress_callback,
-        progress_start=12,
-        progress_end=78,
-        cancel_event=cancel_event,
-    )
-    if not result.chunks:
-        raise ValueError("No valid text chunks were generated from the selected files.")
+        result = preprocess_files(
+            changed_paths,
+            base_dir=doc_dir,
+            volume_metadata_by_relative_path=_incremental_volume_plan(existing, changed_paths, doc_dir),
+            use_llm_enrichment=use_llm_enrichment,
+            llm_model=llm_model,
+            progress_callback=progress_callback,
+            progress_start=12,
+            progress_end=78,
+            cancel_event=cancel_event,
+        )
+        if not result.chunks:
+            raise ValueError("No valid text chunks were generated from the selected files.")
 
-    changed_doc_ids = {document.doc_id for document in result.documents}
-    changed_relative_paths = {document.relative_path for document in result.documents}
-    existing_replaced_docs = [
-        document
-        for document in (existing.documents if existing else [])
-        if document.relative_path in changed_relative_paths
-    ]
-    replaced_doc_ids = {document.doc_id for document in existing_replaced_docs}
-    ids_to_delete = _chunk_ids_for_docs(existing, replaced_doc_ids) if existing else []
-    ids_to_delete.extend(_role_index_chunk_ids(existing) if existing else [])
+        changed_doc_ids = {document.doc_id for document in result.documents}
+        changed_relative_paths = {document.relative_path for document in result.documents}
+        existing_replaced_docs = [
+            document
+            for document in (existing.documents if existing else [])
+            if document.relative_path in changed_relative_paths
+        ]
+        replaced_doc_ids = {document.doc_id for document in existing_replaced_docs}
+        ids_to_delete = _chunk_ids_for_docs(existing, replaced_doc_ids) if existing else []
+        ids_to_delete.extend(_role_index_chunk_ids(existing) if existing else [])
 
-    _emit_progress(progress_callback, 86, "正在合并增量预处理结果")
-    merged_result = _merge_corpus_results(
-        corpus_name=corpus_name,
-        existing=existing,
-        incoming=result,
-        replaced_doc_ids=replaced_doc_ids,
-        changed_doc_ids=changed_doc_ids,
-    )
-    _apply_volume_plan(merged_result, _merged_volume_plan(existing, result, replaced_doc_ids))
-    merged_result = _rebuild_corpus_role_index_from_existing(corpus_name, merged_result)
-    documents = [
-        artifact_to_document(chunk)
-        for chunk in merged_result.chunks
-        if chunk.doc_id in changed_doc_ids or chunk.metadata.get("is_synthetic_role_index")
-    ]
-    new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
-    _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
-    raise_if_cancelled(cancel_event)
-    _add_documents(vector_db, documents)
-    stale_ids = sorted(set(ids_to_delete) - new_ids)
-    if stale_ids:
-        logger.info("Incremental update removes %d stale chunks after successful upsert.", len(stale_ids))
-        _emit_progress(progress_callback, 94, f"正在删除旧 chunks：{len(stale_ids)} 条")
-        vector_db.delete(ids=stale_ids)
-    _update_vector_metadata_from_result(vector_db, merged_result)
-    ensure_processed_dir(PROCESSED_DIR)
-    _emit_progress(progress_callback, 97, "正在保存增量结果")
-    persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
-    added_files = sum(1 for document in result.documents if document.doc_id not in replaced_doc_ids)
-    updated_files = len(result.documents) - added_files
-    _emit_progress(progress_callback, 100, "增量更新完成")
+        _emit_progress(progress_callback, 86, "正在合并增量预处理结果")
+        merged_result = _merge_corpus_results(
+            corpus_name=corpus_name,
+            existing=existing,
+            incoming=result,
+            replaced_doc_ids=replaced_doc_ids,
+            changed_doc_ids=changed_doc_ids,
+        )
+        _apply_volume_plan(merged_result, _merged_volume_plan(existing, result, replaced_doc_ids))
+        merged_result = _rebuild_corpus_role_index_from_existing(corpus_name, merged_result)
+        documents = [
+            artifact_to_document(chunk)
+            for chunk in merged_result.chunks
+            if chunk.doc_id in changed_doc_ids or chunk.metadata.get("is_synthetic_role_index")
+        ]
+        new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
+        _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
+        raise_if_cancelled(cancel_event)
+        _add_documents(vector_db, documents, preprocessing_result=merged_result)
+        stale_ids = sorted(set(ids_to_delete) - new_ids)
+        if stale_ids:
+            logger.info("Incremental update removes %d stale chunks after successful upsert.", len(stale_ids))
+            _emit_progress(progress_callback, 94, f"正在删除旧 chunks：{len(stale_ids)} 条")
+            vector_db.delete(ids=stale_ids)
+        _update_vector_metadata_from_result(vector_db, merged_result)
+        ensure_processed_dir(PROCESSED_DIR)
+        _emit_progress(progress_callback, 97, "正在保存增量结果")
+        persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
+        added_files = sum(1 for document in result.documents if document.doc_id not in replaced_doc_ids)
+        updated_files = len(result.documents) - added_files
+        _emit_progress(progress_callback, 100, "增量更新完成")
+    except BaseException:
+        # 取消/异常时把已经打开的客户端关掉,否则句柄一直留到进程退出
+        _close_vector_db(vector_db)
+        raise
     return vector_db, documents, {
         "added_files": added_files,
         "updated_files": updated_files,
@@ -622,11 +634,16 @@ def _mutate_corpus_volumes(
 
     owns_db = vector_db is None
     db = vector_db or _load_or_create_vector_db(Path(db_path))
-    transaction_dir = _create_volume_transaction_backup(corpus_name)
-    aliases_before = copy.deepcopy(load_aliases(PROCESSED_DIR))
-    payload_before = _snapshot_corpus_vectors(db, corpus_name)
-    before_ids = {chunk.chunk_id for chunk in before.chunks}
-    vector_ids = set(payload_before["ids"])
+    try:
+        transaction_dir = _create_volume_transaction_backup(corpus_name)
+        aliases_before = copy.deepcopy(load_aliases(PROCESSED_DIR))
+        payload_before = _snapshot_corpus_vectors(db, corpus_name)
+        before_ids = {chunk.chunk_id for chunk in before.chunks}
+        vector_ids = set(payload_before["ids"])
+    except BaseException:
+        if owns_db:
+            _close_vector_db(db)
+        raise
     if before_ids != vector_ids:
         if owns_db:
             _close_vector_db(db)
@@ -968,6 +985,7 @@ def rebuild_vector_db(
     db_path: str = CHROMA_DB_DIR,
     *,
     cancel_event: Event | None = None,
+    preprocessing_result: PreprocessingResult | None = None,
 ) -> Chroma:
     if not documents:
         raise ValueError("Cannot rebuild Chroma DB with empty documents.")
@@ -976,8 +994,19 @@ def rebuild_vector_db(
     temp_path = persist_path.with_name(f"{persist_path.name}_tmp")
     backup_path = persist_path.with_name(f"{persist_path.name}_bak")
 
+    embeddings_model = None
+    embeddings = None
+    if embedding_mode() == "late_chunking":
+        # 模型加载、边界检查、全部编码成功后才进入替换流程，避免失败时先删旧库。
+        embeddings_model = get_embedding_model(cancel_event=cancel_event)
+        embeddings = _embed_documents_with_context(embeddings_model, documents, preprocessing_result)
+        raise_if_cancelled(cancel_event)
+
     if os.name == "nt":
-        return _rebuild_vector_db_in_place(documents, persist_path, cancel_event=cancel_event)
+        return _rebuild_vector_db_in_place(
+            documents, persist_path, cancel_event=cancel_event,
+            embeddings_model=embeddings_model, embeddings=embeddings,
+        )
 
     if temp_path.exists():
         shutil.rmtree(temp_path)
@@ -985,16 +1014,8 @@ def rebuild_vector_db(
         shutil.rmtree(backup_path)
 
     logger.info("Initializing embedding model and writing documents to temporary Chroma DB.")
-    embeddings_model = get_embedding_model(cancel_event=cancel_event)
-    vector_db = Chroma.from_documents(
-        documents=documents,
-        embedding=embeddings_model,
-        ids=[str(doc.id or doc.metadata.get("chunk_id")) for doc in documents],
-        collection_name=CHROMA_COLLECTION_NAME,
-        persist_directory=str(temp_path),
-        collection_metadata=COLLECTION_METADATA,
-        collection_configuration=COLLECTION_CONFIGURATION,
-    )
+    embeddings_model = embeddings_model or get_embedding_model(cancel_event=cancel_event)
+    vector_db = _create_vector_db(documents, temp_path, embeddings_model, embeddings)
 
     count = int(vector_db._collection.count())
     if count != len(documents):
@@ -1041,12 +1062,17 @@ def upsert_documents(
     db_path: str = CHROMA_DB_DIR,
     *,
     cancel_event: Event | None = None,
+    preprocessing_result: PreprocessingResult | None = None,
 ) -> Chroma:
     if not documents:
         raise ValueError("Cannot upsert empty documents.")
     persist_path = Path(db_path)
     vector_db = _load_or_create_vector_db(persist_path, cancel_event=cancel_event)
-    _add_documents(vector_db, documents)
+    try:
+        _add_documents(vector_db, documents, preprocessing_result=preprocessing_result)
+    except BaseException:
+        _close_vector_db(vector_db)
+        raise
     return vector_db
 
 
@@ -1060,7 +1086,7 @@ def _load_or_create_vector_db(persist_path: Path, *, cancel_event: Event | None 
         collection_name=CHROMA_COLLECTION_NAME,
         persist_directory=str(persist_path),
         embedding_function=embeddings_model,
-        collection_metadata=COLLECTION_METADATA,
+        collection_metadata=embedding_collection_metadata(),
         collection_configuration=COLLECTION_CONFIGURATION,
     )
 
@@ -1081,7 +1107,77 @@ def _existing_corpus_document_ids(vector_db: Chroma, corpus_name: str) -> list[s
     return [str(item) for item in ids]
 
 
-def _add_documents(vector_db: Chroma, documents: list[Document]) -> None:
+def _embed_documents_with_context(
+    embeddings_model,
+    documents: list[Document],
+    preprocessing_result: PreprocessingResult | None,
+) -> list[list[float]]:
+    if preprocessing_result is None:
+        raise ValueError("late chunking 建库需要完整章节及 chunk 边界，请从正式预处理流程建库。")
+    chunks_by_id = {chunk.chunk_id: chunk for chunk in preprocessing_result.chunks}
+    chunks = []
+    for document in documents:
+        chunk_id = str(document.id or document.metadata.get("chunk_id"))
+        chunk = chunks_by_id.get(chunk_id)
+        if chunk is None or chunk.text != document.page_content:
+            raise ValueError(f"late chunking 无法匹配 chunk 正文和边界：{chunk_id}")
+        chunks.append(chunk)
+    embeddings = embeddings_model.embed_chunks(preprocessing_result.chapters, chunks)
+    if len(embeddings) != len(documents):
+        raise RuntimeError("late chunking 返回的向量数与 chunk 数不一致。")
+    return embeddings
+
+
+def _upsert_precomputed(vector_db: Chroma, documents: list[Document], embeddings: list[list[float]]) -> None:
+    if len(embeddings) != len(documents):
+        raise RuntimeError("late chunking 返回的向量数与 chunk 数不一致。")
+    batch_size = vector_db._client.get_max_batch_size()
+    for start in range(0, len(documents), batch_size):
+        raise_if_cancelled(getattr(vector_db._embedding_function, "cancel_event", None))
+        batch = documents[start : start + batch_size]
+        vector_db._collection.upsert(
+            ids=[str(doc.id or doc.metadata.get("chunk_id")) for doc in batch],
+            documents=[doc.page_content for doc in batch],
+            metadatas=[doc.metadata for doc in batch],
+            embeddings=embeddings[start : start + batch_size],
+        )
+
+
+def _create_vector_db(documents: list[Document], path: Path, embeddings_model, embeddings=None) -> Chroma:
+    metadata = embedding_collection_metadata()
+    if embeddings is None:
+        return Chroma.from_documents(
+            documents=documents,
+            embedding=embeddings_model,
+            ids=[str(doc.id or doc.metadata.get("chunk_id")) for doc in documents],
+            collection_name=CHROMA_COLLECTION_NAME,
+            persist_directory=str(path),
+            collection_metadata=metadata,
+            collection_configuration=COLLECTION_CONFIGURATION,
+        )
+    vector_db = Chroma(
+        embedding_function=embeddings_model,
+        collection_name=CHROMA_COLLECTION_NAME,
+        persist_directory=str(path),
+        collection_metadata=metadata,
+        collection_configuration=COLLECTION_CONFIGURATION,
+    )
+    try:
+        _upsert_precomputed(vector_db, documents, embeddings)
+    except BaseException:
+        _close_vector_db(vector_db)
+        raise
+    return vector_db
+
+
+def _add_documents(
+    vector_db: Chroma, documents: list[Document], *, preprocessing_result: PreprocessingResult | None = None
+) -> None:
+    validate_embedding_configuration(vector_db)
+    if embedding_mode() == "late_chunking":
+        embeddings = _embed_documents_with_context(vector_db._embedding_function, documents, preprocessing_result)
+        _upsert_precomputed(vector_db, documents, embeddings)
+        return
     ids = [str(doc.id or doc.metadata.get("chunk_id")) for doc in documents]
     texts = [doc.page_content for doc in documents]
     metadatas = [doc.metadata for doc in documents]
@@ -1089,31 +1185,83 @@ def _add_documents(vector_db: Chroma, documents: list[Document]) -> None:
     vector_db.add_texts(texts=texts, metadatas=metadatas, ids=ids)
 
 
+def _should_retry_removal(exc: OSError) -> bool:
+    """只重试"文件被占用"这类**可能自行消失**的错误。
+
+    Windows 上是 WinError 32(SHARING_VIOLATION = 句柄尚未释放);
+    非 Windows 上没有 winerror,用 PermissionError 兜底。
+    其它错误(如 Windows 的 WinError 5 = 拒绝访问/只读)不会因为等待而消失,
+    重试只会白白拖慢失败。
+    """
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror == 32
+    return isinstance(exc, PermissionError)
+
+
+def _remove_directory_with_retry(path: Path, *, attempts: int = 4, delay_seconds: float = 0.25) -> None:
+    """删除目录;Windows 上文件句柄可能稍后才释放,因此对"被占用"做有限重试。
+
+    重建路径最初是裸 ``shutil.rmtree``,一旦进程里还有 Chroma 客户端持有
+    SQLite / HNSW 句柄(句柄不会因为 ``del`` / GC 而释放),就会直接抛
+    ``PermissionError: [WinError 32]`` 把重建打断。
+
+    注意:重试只能救"刚释放完还没落地的瞬态占用";如果句柄被一个已不可达的
+    客户端长期持有,重试必然失败 —— 所以失败日志会显式提示这一点,并且最终
+    抛出的是原始异常,不掩盖。
+    """
+    last_error: Exception | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if not _should_retry_removal(exc):
+                raise
+            last_error = exc
+            if attempt < attempts:
+                logger.warning(
+                    "Failed to remove %s (attempt %s/%s): %s; retrying.",
+                    path,
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                time.sleep(delay_seconds)
+    if last_error is None:  # pragma: no cover — attempts<=0 时才可能,正常不会发生
+        raise RuntimeError(f"Failed to remove {path}: no attempt was made.")
+    logger.error(
+        "Giving up removing %s after %s attempts: %s. "
+        "A vector DB client in this process may still hold the file handles.",
+        path,
+        attempts,
+        last_error,
+    )
+    raise last_error
+
+
 def _rebuild_vector_db_in_place(
     documents: list[Document],
     persist_path: Path,
     *,
     cancel_event: Event | None = None,
+    embeddings_model=None,
+    embeddings: list[list[float]] | None = None,
 ) -> Chroma:
     raise_if_cancelled(cancel_event)
     if persist_path.exists():
         logger.info("Windows mode: removing existing Chroma DB before in-place rebuild.")
-        shutil.rmtree(persist_path)
+        _remove_directory_with_retry(persist_path)
 
     logger.info("Windows mode: rebuilding Chroma DB in place to avoid rename/file-lock issues.")
-    embeddings_model = get_embedding_model(cancel_event=cancel_event)
-    vector_db = Chroma.from_documents(
-        documents=documents,
-        embedding=embeddings_model,
-        ids=[str(doc.id or doc.metadata.get("chunk_id")) for doc in documents],
-        collection_name=CHROMA_COLLECTION_NAME,
-        persist_directory=str(persist_path),
-        collection_metadata=COLLECTION_METADATA,
-        collection_configuration=COLLECTION_CONFIGURATION,
-    )
+    embeddings_model = embeddings_model or get_embedding_model(cancel_event=cancel_event)
+    vector_db = _create_vector_db(documents, persist_path, embeddings_model, embeddings)
 
     count = int(vector_db._collection.count())
     if count != len(documents):
+        _close_vector_db(vector_db)
         raise RuntimeError(
             f"Chroma collection count mismatch after in-place rebuild: expected {len(documents)}, got {count}."
         )
@@ -1123,22 +1271,12 @@ def _rebuild_vector_db_in_place(
 
 
 def _close_vector_db(vector_db: Chroma) -> None:
-    client = getattr(vector_db, "_client", None)
-    if client is None:
-        return
-    system = getattr(client, "_system", None)
-    if system is not None:
-        try:
-            system.stop()
-        except Exception:
-            logger.debug("Failed to stop Chroma system cleanly.", exc_info=True)
-    identifier = getattr(client, "_identifier", None)
-    release_system = getattr(client, "_release_system", None)
-    if identifier and release_system is not None:
-        try:
-            release_system(identifier)
-        except Exception:
-            logger.debug("Failed to release Chroma system cache.", exc_info=True)
+    """关闭 langchain ``Chroma`` 包装对象,释放底层 Chroma System 的引用。
+
+    真正的关闭逻辑在 :func:`retrieval.vectorstore.close_vector_db`(走官方
+    ``Client.close()`` 的引用计数语义);这里保留原函数名以兼容既有调用点。
+    """
+    close_vector_db(vector_db)
 
 
 def main() -> None:
@@ -1155,10 +1293,14 @@ def main() -> None:
 
     logger.info("\nStart preprocessing documents and rebuilding vector DB...")
     vector_db, documents = build_vector_db_from_files(target_files)
-    logger.info(f"Generated {len(documents)} chunks.")
-    logger.info(f"Processed artifacts directory: {PROCESSED_DIR}")
-    logger.info(f"Chroma DB directory: {CHROMA_DB_DIR}")
-    logger.info(f"Collection count: {vector_db._collection.count()}")
+    try:
+        logger.info(f"Generated {len(documents)} chunks.")
+        logger.info(f"Processed artifacts directory: {PROCESSED_DIR}")
+        logger.info(f"Chroma DB directory: {CHROMA_DB_DIR}")
+        logger.info(f"Collection count: {vector_db._collection.count()}")
+    finally:
+        # CLI 一次性进程,但也不必把句柄留到退出(便于脚本化/被别处调用时不留副作用)
+        _close_vector_db(vector_db)
 
 
 def _sanitize_metadata_for_chroma(metadata: dict[str, object]) -> dict[str, Any]:

@@ -195,6 +195,7 @@ def main() -> None:
                 indent=2,
             )
         )
+        client.close()
         return
 
     backup = _backup(root, corpus_dir)
@@ -260,6 +261,7 @@ def main() -> None:
             raise RuntimeError(f"Post-migration metadata mismatch for {row['chunk_id']}")
     if wrong_ids & after_ids:
         raise RuntimeError("Wrong role-index chunks remain after migration.")
+    client.close()  # 释放 Chroma 的共享 System / 文件句柄
     print(json.dumps({"backup": str(backup), "updated": len(kept_chunks), "removed": sorted(wrong_ids)}, ensure_ascii=False))
 
 

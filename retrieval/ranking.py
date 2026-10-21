@@ -19,6 +19,12 @@ from .config import (
     DEFAULT_MIN_HYBRID_SCORE,
     DEFAULT_POSITION_WEIGHT,
     DEFAULT_RELATION_WEIGHT,
+    DEFAULT_RERANK_ENABLED,
+    DEFAULT_RERANK_FUSION,
+    DEFAULT_RERANK_MODEL,
+    DEFAULT_RERANK_TIMEOUT,
+    DEFAULT_RERANK_TOP_N,
+    DEFAULT_RERANK_WEIGHT,
     DEFAULT_SUMMARY_WEIGHT,
     DEFAULT_TOP_K,
 )
@@ -31,6 +37,7 @@ from .query import (
     load_relation_index,
     relation_intent_types,
 )
+from .reranking import rerank_documents
 from .utils import char_grams, document_key, normalize_for_lexical, too_similar
 from .vectorstore import (
     embed_query_once,
@@ -62,7 +69,18 @@ def retrieve_context(
     query_plan: QueryPlan | None = None,
     use_llm_enrichment: bool | None = None,
     model: str | None = None,
+    # --- 第 6 路:cross-encoder 重排(默认关闭) ---
+    rerank_enabled: bool = DEFAULT_RERANK_ENABLED,
+    rerank_weight: float = DEFAULT_RERANK_WEIGHT,
+    rerank_top_n: int = DEFAULT_RERANK_TOP_N,
+    rerank_fusion: str = DEFAULT_RERANK_FUSION,
+    rerank_model: str = DEFAULT_RERANK_MODEL,
+    rerank_timeout: float = DEFAULT_RERANK_TIMEOUT,
+    diagnostics: dict[str, list[str]] | None = None,
 ) -> RetrievalResult:
+    # 仅在评测显式请求时记录阶段块 ID，不保存正文或改变排序。
+    if diagnostics is not None:
+        diagnostics.clear()
     scope_corpora = _scope_corpus_names(search_scope) or (corpus_names or [])
     query_plan = query_plan or analyze_query(
         query,
@@ -144,6 +162,10 @@ def retrieve_context(
         except Exception:
             logger.warning("组合关键词检索失败,跳过该路召回", exc_info=True)
 
+    if diagnostics is not None:
+        diagnostics["merged_candidates"] = [
+            str(doc.metadata.get("chunk_id") or doc.id or "") for doc, _ in candidates.values()
+        ]
     ranked = _rank_candidates(
         candidates.values(),
         query_plan=query_plan,
@@ -160,19 +182,34 @@ def retrieve_context(
         lexical_anchor_terms=lexical_anchor_terms,
         event_signal_terms=event_signal_terms,
         relation_index=load_relation_index(scope_corpora),
+        rerank_enabled=rerank_enabled,
+        rerank_weight=rerank_weight,
+        rerank_top_n=rerank_top_n,
+        rerank_fusion=rerank_fusion,
+        rerank_model=rerank_model,
+        rerank_timeout=rerank_timeout,
+        diagnostics=diagnostics,
     )
     ranked = [item for item in ranked if item.score >= min_hybrid_score]
+    if diagnostics is not None:
+        diagnostics["post_filter"] = _diagnostic_ids(ranked)
     if exact_keyword_first:
         ranked = _prioritize_keyword_hits(
             ranked,
             query_plan,
             preserve_direct_event=bool(event_signal_terms and len(lexical_anchor_terms) >= 2),
         )
+    if diagnostics is not None:
+        diagnostics["post_priority"] = _diagnostic_ids(ranked)
     ranked = _select_diverse(ranked, top_k=top_k)
+    if diagnostics is not None:
+        diagnostics["selected_top_k"] = _diagnostic_ids(ranked)
     if expand_neighbors is None:
         expand_neighbors = True
     if expand_neighbors:
         ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
+    if diagnostics is not None:
+        diagnostics["final_output"] = _diagnostic_ids(ranked)
 
     return RetrievalResult(
         query=query,
@@ -181,6 +218,11 @@ def retrieve_context(
         query_plan=query_plan,
         chunks=ranked,
     )
+
+
+def _diagnostic_ids(ranked: list[RankedChunk]) -> list[str]:
+    """诊断阶段保留有序块 ID，避免复制候选正文。"""
+    return [str(item.document.metadata.get("chunk_id") or item.document.id or "") for item in ranked]
 
 
 def _rank_candidates(
@@ -192,6 +234,13 @@ def _rank_candidates(
     lexical_anchor_terms: list[str] | None = None,
     event_signal_terms: tuple[str, ...] = (),
     relation_index: dict[str, dict[str, object]] | None = None,
+    rerank_enabled: bool = False,
+    rerank_weight: float = 0.0,
+    rerank_top_n: int = DEFAULT_RERANK_TOP_N,
+    rerank_fusion: str = DEFAULT_RERANK_FUSION,
+    rerank_model: str = DEFAULT_RERANK_MODEL,
+    rerank_timeout: float = DEFAULT_RERANK_TIMEOUT,
+    diagnostics: dict[str, list[str]] | None = None,
 ) -> list[RankedChunk]:
     docs_and_scores = list(docs_and_scores)
     if max_distance is not None:
@@ -289,7 +338,102 @@ def _rank_candidates(
         )
 
     ranked.sort(key=lambda item: item.ranking_score, reverse=True)
+    if diagnostics is not None:
+        diagnostics["pre_rerank"] = _diagnostic_ids(ranked)
+        diagnostics["rerank_input"] = []
+    if _apply_rerank(
+        ranked,
+        query_plan.original_query,
+        enabled=rerank_enabled,
+        weight=rerank_weight,
+        top_n=rerank_top_n,
+        fusion=rerank_fusion,
+        model=rerank_model,
+        timeout=rerank_timeout,
+        diagnostics=diagnostics,
+    ):
+        ranked.sort(key=lambda item: item.ranking_score, reverse=True)
+    if diagnostics is not None:
+        diagnostics["post_rerank"] = _diagnostic_ids(ranked)
     return ranked
+
+
+def _apply_rerank(
+    ranked: list[RankedChunk],
+    query: str,
+    *,
+    enabled: bool,
+    weight: float,
+    top_n: int,
+    fusion: str,
+    model: str,
+    timeout: float,
+    diagnostics: dict[str, list[str]] | None = None,
+) -> bool:
+    """级联精排:把融合分前 ``top_n`` 名送 cross-encoder,重排分并入 ``ranking_score``。
+
+    为什么是"级联"而不是"替换"
+    --------------------------
+    cross-encoder 强在语义匹配、弱在没有结构化先验;现有手写融合刚好相反(别名词表、
+    人物词频、卷章位置、相邻块、role index、LLM 关系都只有它知道)。所以正确做法是
+    先在宽召回池上用廉价信号粗排,再用 cross-encoder 在 top-N 上精排。
+
+    为什么只动 ``ranking_score``
+    ---------------------------
+    ``score`` 是准入键(``min_hybrid_score`` 过滤用的就是它),``ranking_score`` 只是
+    排序键。只改后者能让重排影响"名次"而不影响"谁能进池子",避免重排把分数尺度
+    整体压到阈值以下、静默清空结果集。
+
+    ``blend`` 下 tail 的 rerank 分按 0 处理(重排没有给出任何正面证据),这样
+    ``head`` 的最低分 = ``(1-w)*base_min_head`` 恰好 ≥ ``tail`` 的最高分
+    ``(1-w)*base_max_tail``,不会出现"尾部未重排的候选反超头部"的假象。
+
+    返回是否真的拿到了重排分(拿不到就保持原排序,不产生任何抖动)。
+    """
+    if not enabled or weight <= 0 or not ranked:
+        return False
+
+    ranked.sort(key=lambda item: item.ranking_score, reverse=True)
+    head = ranked if top_n <= 0 else ranked[: max(1, int(top_n))]
+    tail = ranked[len(head) :]
+    if diagnostics is not None:
+        diagnostics["rerank_input"] = _diagnostic_ids(head)
+
+    scores = rerank_documents(
+        query,
+        [item.document.page_content for item in head],
+        model=model,
+        timeout=timeout,
+    )
+    if not any(score is not None for score in scores):
+        return False
+
+    mode = (fusion or "blend").strip().lower()
+    ratio = max(0.0, min(1.0, weight)) if mode == "blend" else max(0.0, weight)
+
+    for item in head:
+        item.base_score = item.ranking_score
+    for item, score in zip(head, scores):
+        if score is None:
+            continue
+        item.rerank_score = max(0.0, min(1.0, score))
+    for position, index in enumerate(
+        sorted(range(len(head)), key=lambda i: head[i].rerank_score, reverse=True),
+        start=1,
+    ):
+        head[index].rerank_rank = position
+
+    for item in head:
+        if mode == "add":
+            item.ranking_score = item.base_score + ratio * item.rerank_score
+        else:
+            item.ranking_score = (1.0 - ratio) * item.base_score + ratio * item.rerank_score
+    if mode != "add":
+        for item in tail:
+            item.base_score = item.ranking_score
+            item.ranking_score = (1.0 - ratio) * item.ranking_score
+
+    return True
 
 
 def _select_ranking_weights(

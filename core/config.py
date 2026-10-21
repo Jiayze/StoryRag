@@ -13,7 +13,7 @@
   ``preprocessing`` / ``retrieval`` 各自模块中。
 - ``RAG_LOG_LEVEL`` 由 :mod:`core.logger` 自行读取,避免与日志初始化产生循环依赖。
 
-所有默认值与各模块迁移前保持完全一致。
+默认值集中声明，可用 RAG_* 环境变量覆盖。
 """
 
 from __future__ import annotations
@@ -62,13 +62,25 @@ PREPROCESS_CACHE_DIR = env_path("RAG_PREPROCESS_CACHE_DIR", "cache/preprocessing
 QUERY_ENRICHMENT_CACHE_DIR = env_path(
     "RAG_QUERY_PREPROCESS_CACHE_DIR", "cache/query_preprocessing_llm"
 )
+# 重排结果缓存:同 (model, query, chunk 文本) 只算一次。
+RERANK_CACHE_DIR = env_path("RAG_RERANK_CACHE_DIR", "cache/rerank")
 
 
 # --------------------------------------------------------------------------- #
 # 向量库 / Embedding(仅应用侧旋钮;SILICONFLOW 凭证仍在 retrieval/config.py)   #
 # --------------------------------------------------------------------------- #
-CHROMA_COLLECTION_NAME = env_str("RAG_CHROMA_COLLECTION", "langchain")
-EMBEDDING_MODEL = env_str("RAG_EMBEDDING_MODEL", "BAAI/bge-m3")
+CHROMA_COLLECTION_NAME = env_str("RAG_CHROMA_COLLECTION", "langchain") or "langchain"
+# 注意 ``or DEFAULT`` 不能省:``env_str`` 用的是 ``os.getenv(name, default)``,
+# 当 .env 里存在但为空的 ``RAG_EMBEDDING_MODEL=``(设置页清空模型后保存就会这样)时
+# 拿到的是空字符串而不是默认值,于是"留空即回退默认"的承诺在**新进程**里失效。
+EMBEDDING_MODEL_DEFAULT = "BAAI/bge-m3"
+EMBEDDING_MODEL = env_str("RAG_EMBEDDING_MODEL", EMBEDDING_MODEL_DEFAULT).strip() or EMBEDDING_MODEL_DEFAULT
+EMBEDDING_MODE = env_str("RAG_EMBEDDING_MODE", "api")
+LATE_CHUNKING_MODEL = env_str("RAG_LATE_CHUNKING_MODEL", EMBEDDING_MODEL_DEFAULT)
+LATE_CHUNKING_WINDOW_TOKENS = env_int("RAG_LATE_CHUNKING_WINDOW_TOKENS", 7000)
+LATE_CHUNKING_OVERLAP_TOKENS = env_int("RAG_LATE_CHUNKING_OVERLAP_TOKENS", 500)
+LATE_CHUNKING_DEVICE = env_str("RAG_LATE_CHUNKING_DEVICE", "cpu")
+LATE_CHUNKING_CACHE_DIR = env_path("RAG_LATE_CHUNKING_CACHE_DIR", "cache/hf/hub")
 EMBEDDING_BATCH_SIZE = env_int("RAG_EMBEDDING_BATCH_SIZE", 16)
 # embedding(SiliconFlow)单次请求超时,防止某批次永久挂起
 EMBEDDING_REQUEST_TIMEOUT = env_float("RAG_EMBEDDING_REQUEST_TIMEOUT_SECONDS", 60.0)
@@ -94,11 +106,33 @@ DEFAULT_SUMMARY_WEIGHT = env_float("RAG_SUMMARY_WEIGHT", 0.10)
 DEFAULT_RELATION_WEIGHT = env_float("RAG_RELATION_WEIGHT", 0.12)
 DEFAULT_POSITION_WEIGHT = env_float("RAG_POSITION_WEIGHT", 0.0)
 DEFAULT_MIN_HYBRID_SCORE = env_float("RAG_MIN_HYBRID_SCORE", 0.08)
-DEFAULT_EXACT_KEYWORD_FIRST = env_bool("RAG_EXACT_KEYWORD_FIRST", "true")
+# 关键词/实体命中只参与原有评分，避免后处理覆盖模型重排的相关性顺序。
+DEFAULT_EXACT_KEYWORD_FIRST = env_bool("RAG_EXACT_KEYWORD_FIRST", "false")
 # 原始字符串(可能为 None);派生出 float|None
 MAX_DISTANCE = os.getenv("RAG_MAX_DISTANCE")
 DEFAULT_MAX_DISTANCE = float(MAX_DISTANCE) if MAX_DISTANCE else None
 MIN_KNOWN_PERSON_FREQUENCY = env_int("RAG_KNOWN_PERSON_MIN_FREQ", 3)
+
+# --- 第 6 路:cross-encoder 重排(级联在既有融合分之上) ---
+# 默认关闭:不开启时检索行为与历史评测完全一致(公式退化为原式)。
+# 开启后先按融合分取 top-N 候选,批量送 rerank,再按 fusion 方式把重排分并入。
+DEFAULT_RERANK_ENABLED = env_bool("RAG_RERANK_ENABLED", "false")
+# 重排分在最终排序中的占比。blend 下 final = (1-w)*base + w*rerank;
+# add 下 final = base + w*rerank。w=0 或未启用 => 完全等价原行为。
+DEFAULT_RERANK_WEIGHT = env_float("RAG_RERANK_WEIGHT", 0.0)
+DEFAULT_RERANK_MODEL = env_str("RAG_RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+# 只对融合分前 N 名做重排:重排是 O(N) 的 cross-encoder 前向,N 越大越慢越贵。
+# 取 0 表示对全部候选重排(候选数 = fetch_k 等多路并集,可能上千)。
+DEFAULT_RERANK_TOP_N = env_int("RAG_RERANK_TOP_N", 40)
+# blend:凸组合,保住原有特征信号 | add:纯加分,重排分极差大时会主导排序
+DEFAULT_RERANK_FUSION = env_str("RAG_RERANK_FUSION", "blend")
+DEFAULT_RERANK_TIMEOUT = env_float("RAG_RERANK_TIMEOUT", 60.0)
+# 单次 rerank 请求最多带多少文档(防超长 payload);超过则分批。
+DEFAULT_RERANK_BATCH = env_int("RAG_RERANK_BATCH", 64)
+# 结果缓存:同 (model, query, chunk文本) 只算一次,让"只调 weight"的扫描近乎零成本。
+DEFAULT_RERANK_CACHE = env_bool("RAG_RERANK_CACHE", "true")
+# 重排请求重试次数:重排同样是 TPM 限流的(免费档额度很小),429 要能自己缓过来。
+DEFAULT_RERANK_MAX_RETRIES = env_int("RAG_RERANK_MAX_RETRIES", 4)
 
 
 # --------------------------------------------------------------------------- #
@@ -115,7 +149,8 @@ MIN_RELATION_PERSON_FREQUENCY = env_int("RAG_MIN_RELATION_PERSON_FREQUENCY", 2)
 # --------------------------------------------------------------------------- #
 # 预处理 / 查询:LLM 增强开关与字符上限(模型名仍在各自模块)                    #
 # --------------------------------------------------------------------------- #
-DEEPSEEK_PREPROCESS_ENABLED = env_bool("RAG_PREPROCESS_USE_DEEPSEEK", "true")
+# 默认使用规则预处理；仅在局部增强已验证有收益时显式开启文档 LLM。
+DEEPSEEK_PREPROCESS_ENABLED = env_bool("RAG_PREPROCESS_USE_DEEPSEEK", "false")
 DEEPSEEK_CHAPTER_CHAR_LIMIT = env_int("RAG_PREPROCESS_CHAPTER_LLM_CHAR_LIMIT", 5000)
 DEEPSEEK_CHUNK_CHAR_LIMIT = env_int("RAG_PREPROCESS_CHUNK_LLM_CHAR_LIMIT", 2200)
 DEEPSEEK_ROLE_INDEX_CHAR_LIMIT = env_int("RAG_PREPROCESS_ROLE_INDEX_LLM_CHAR_LIMIT", 6000)
@@ -131,7 +166,6 @@ def query_enrichment_enabled() -> bool:
     return env_bool("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")
 
 
-QUERY_ENRICHMENT_ENABLED = query_enrichment_enabled()
 # 建库时每章 chunk LLM 增强的并发线程数(这些调用是纯网络等待,用线程池加速)。
 # DeepSeek 并发上限很高(flash 2500 / pro 500),瓶颈在本地线程开销,32 兼顾速度与稳健。
 PREPROCESS_CONCURRENCY = env_int("RAG_PREPROCESS_CONCURRENCY", 32)

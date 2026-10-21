@@ -40,6 +40,7 @@ from app_services import (
     ask_story_question,
     available_corpus_names,
     delete_file_volumes,
+    embedding_model_change_notice,
     export_knowledge_package,
     import_knowledge_package,
     inspect_knowledge_package,
@@ -59,12 +60,15 @@ from app_services import (
 from qa.context import format_selected_contexts
 from retrieval import format_debug_table
 from core import get_logger
+from core.http_headers import EXTRA_HEADERS_SETTING, parse_extra_headers_json
 
 from .dialogs import (
     AliasManagerDialog,
     BuildProgressDialog,
+    CorpusPickerDialog,
     CorpusTargetDialog,
     DeleteVolumesDialog,
+    JsonSettingsField,
     LogViewerDialog,
     SettingsDialog,
 )
@@ -305,17 +309,16 @@ class StoryRagWindow(QMainWindow):
         package_row.addWidget(self.import_package_button)
         ingest_layout.addLayout(package_row)
         rebuild_row = QHBoxLayout()
-        self.rebuild_combo = DropdownSelect()
-        rebuild_row.addWidget(self.rebuild_combo, 1)
         self.rebuild_button = QPushButton("强制重建")
         self.rebuild_button.setProperty("danger", True)
+        self.rebuild_button.setToolTip("点按后选择要重建的知识库，再确认重建。")
         self.rebuild_button.clicked.connect(self.rebuild_corpus)
-        rebuild_row.addWidget(self.rebuild_button)
-        ingest_layout.addLayout(rebuild_row)
         self.alias_button = QPushButton("管理别名")
         self.alias_button.setProperty("quiet", True)
         self.alias_button.clicked.connect(self.manage_aliases)
-        ingest_layout.addWidget(self.alias_button)
+        rebuild_row.addWidget(self.rebuild_button)
+        rebuild_row.addWidget(self.alias_button)
+        ingest_layout.addLayout(rebuild_row)
         layout.addWidget(ingest_card)
 
         session_card = self._card()
@@ -534,7 +537,7 @@ class StoryRagWindow(QMainWindow):
         settings = load_runtime_settings()
         self.settings_inputs.clear()
         for key, label in SettingsDialog.FIELD_LABELS.items():
-            field = QLineEdit()
+            field = JsonSettingsField() if key == EXTRA_HEADERS_SETTING else QLineEdit()
             field.setText(settings.get(key, ""))
             field.setPlaceholderText(SettingsDialog.FIELD_HINTS.get(key, ""))
             if key.endswith("API_KEY"):
@@ -606,7 +609,6 @@ class StoryRagWindow(QMainWindow):
         self.relations_value.setText(str(manifest.get("relation_count", 0)))
 
         self._populate_corpus_selector(corpora)
-        self._populate_rebuild_combo(corpora)
         self._update_question_placeholder()
         self._append_log("已刷新工作区状态。")
 
@@ -622,6 +624,15 @@ class StoryRagWindow(QMainWindow):
             QMessageBox.warning(self, "设置值无效", "最终保留数量（top_k）必须是 1 到 10 之间的整数。")
             return
         settings["RAG_TOP_K"] = str(normalize_top_k(parsed_top_k))
+        try:
+            parse_extra_headers_json(settings.get(EXTRA_HEADERS_SETTING, ""))
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "自定义请求头格式错误",
+                f"{exc}\n\n请修正后再保存（留空表示不附加任何自定义请求头）。",
+            )
+            return
         settings[DEBUG_PANEL_SETTING] = (
             "1" if self.show_debug_checkbox is not None and self.show_debug_checkbox.isChecked() else "0"
         )
@@ -631,6 +642,10 @@ class StoryRagWindow(QMainWindow):
         settings[BUILD_FALLBACK_SETTING] = (
             "true" if self.build_fallback_checkbox is not None and self.build_fallback_checkbox.isChecked() else "false"
         )
+        try:
+            previous_embedding_model = load_runtime_settings().get("RAG_EMBEDDING_MODEL", "")
+        except Exception:
+            previous_embedding_model = ""
         try:
             save_runtime_settings(settings)
         except Exception:
@@ -645,7 +660,16 @@ class StoryRagWindow(QMainWindow):
         self._sync_debug_tab_visibility()
         self._append_log("运行设置已保存并应用。")
         self.refresh_model_options(show_message=False)
-        QMessageBox.information(self, "设置已保存", "API、模型与回答质量增强设置已写入 .env，并应用到当前运行。")
+        # 读向量库元数据在真实库上约 0.5s(250MB / 8000+ 向量),而且这里是 GUI 线程;
+        # 只有用户确实改了 embedding 模型时才值得付这个代价。
+        new_embedding_model = settings.get("RAG_EMBEDDING_MODEL", "")
+        notice = ""
+        if new_embedding_model != previous_embedding_model:
+            notice = embedding_model_change_notice(new_embedding_model)
+        if notice:
+            QMessageBox.warning(self, "设置已保存,但需重建向量库", f"设置已保存并应用。\n\n{notice}")
+        else:
+            QMessageBox.information(self, "设置已保存", "API、模型与回答质量增强设置已写入 .env，并应用到当前运行。")
 
     def refresh_model_options(self, *, show_message: bool = True) -> None:
         if self.model_refresh_worker is not None:
@@ -754,9 +778,21 @@ class StoryRagWindow(QMainWindow):
         )
 
     def rebuild_corpus(self) -> None:
-        corpus_name = self.rebuild_combo.currentText().strip()
-        if not corpus_name:
+        corpus_names = available_corpus_names()
+        if not corpus_names:
             QMessageBox.information(self, "没有可重建的知识库", "请先导入至少一个知识库。")
+            return
+        dialog = CorpusPickerDialog(
+            corpus_names,
+            self,
+            title="选择要强制重建的知识库",
+            label="重建目标",
+            tip="重建会重新处理该知识库下全部 TXT，并重新生成向量，成本较高。",
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        corpus_name = dialog.selected_corpus_name()
+        if not corpus_name:
             return
         reply = QMessageBox.question(
             self,
@@ -792,10 +828,7 @@ class StoryRagWindow(QMainWindow):
         )
         if not file_paths:
             return
-        dialog = CorpusTargetDialog(corpus_names, self)
-        dialog.new_radio.setEnabled(False)
-        dialog.existing_radio.setChecked(True)
-        dialog.new_name_input.setEnabled(False)
+        dialog = CorpusTargetDialog(corpus_names, self, locked_mode="existing")
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         corpus_name = dialog.selected_corpus_name()
@@ -1230,14 +1263,6 @@ class StoryRagWindow(QMainWindow):
         self._sync_volume_actions()
         self._update_scope_warning()
         self._update_question_placeholder()
-
-    def _populate_rebuild_combo(self, corpora: list[dict]) -> None:
-        current = self.rebuild_combo.currentText()
-        self.rebuild_combo.clear()
-        names = [str(item.get("corpus_name", "")).strip() for item in corpora if str(item.get("corpus_name", "")).strip()]
-        self.rebuild_combo.addItems(names)
-        if current and current in names:
-            self.rebuild_combo.setCurrentText(current)
 
     def _store_query_record(
         self,

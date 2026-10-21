@@ -1,0 +1,61 @@
+{
+  "complete_valid": true,
+  "books": [
+    {
+      "book": "哈利波特",
+      "baseline_mrr": 0.8777777777777778,
+      "no_semantic_mrr": 0.8777777777777778,
+      "baseline_r10": 100.0,
+      "no_semantic_r10": 100.0,
+      "all_gold_ranks_identical": true,
+      "all_full_evidence_scores_identical": true,
+      "changed_final_lists": 2
+    },
+    {
+      "book": "美国众神",
+      "baseline_mrr": 0.8958333333333334,
+      "no_semantic_mrr": 0.8958333333333334,
+      "baseline_r10": 95.83333333333334,
+      "no_semantic_r10": 95.83333333333334,
+      "all_gold_ranks_identical": true,
+      "all_full_evidence_scores_identical": true,
+      "changed_final_lists": 7
+    }
+  ],
+  "comparisons": {
+    "all": {
+      "macro_delta": 0.0,
+      "corrected_ci": [
+        0.0,
+        0.0
+      ],
+      "improved": 0,
+      "worsened": 0,
+      "unchanged": 49,
+      "clear_mrr_gain": false
+    },
+    "gold_evidence": {
+      "macro_delta": 0.0,
+      "corrected_ci": [
+        0.0,
+        0.0
+      ],
+      "improved": 0,
+      "worsened": 0,
+      "unchanged": 28,
+      "clear_mrr_gain": false
+    },
+    "source_chunk_fallback": {
+      "macro_delta": 0.0,
+      "corrected_ci": [
+        0.0,
+        0.0
+      ],
+      "improved": 0,
+      "worsened": 0,
+      "unchanged": 21,
+      "clear_mrr_gain": false
+    }
+  },
+  "scope": "固定原文和800/120分块；去掉既有语义字段、人物/别名入口与关系索引，保留规则块关键词；不是重建无LLM检索库"
+}

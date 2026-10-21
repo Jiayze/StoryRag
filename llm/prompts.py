@@ -13,6 +13,7 @@ def render_constrained_answer_prompt() -> str:
         "6. If the references are insufficient for the exact asked detail but enough to correct the premise or provide a partial answer, do that instead of simply saying the information is missing.\n"
         "7. Do not use outside world knowledge to fill gaps, and do not invent people, chapters, plots, or titles.\n"
         "8. evidence_quotes must be directly findable in the provided internal references.\n"
+        "Copy each evidence quote as a continuous literal excerpt. Do not delete words or join separate passages; return separate quotes instead. Escape all ASCII double quotes inside JSON strings.\n"
         "9. premise_status must be one of: supported, partially_supported, unsupported, contradicted.\n"
         "10. answer_mode must be one of: direct, corrected, partial, insufficient.\n"
         "11. Some retrieved chunks are marked as [Context Role] Primary Evidence and some as [Context Role] Expanded Neighbor.\n"
@@ -23,7 +24,10 @@ def render_constrained_answer_prompt() -> str:
         "16. Conversation History is not evidence. Use it only to resolve omitted references, pronouns, or follow-up intent.\n"
         "17. If Conversation History conflicts with Internal References, Internal References always win.\n"
         "18. Prior Selected Evidence comes from previously retrieved internal chunks that the user explicitly kept for follow-up. Treat it as evidence, but still verify it against the current question.\n"
-        "19. User Alias Hints are user-maintained lexicon mappings for interpreting nicknames or shorthand in the question. They are not plot evidence by themselves; use them to understand the question, then answer only from Internal References."
+        "19. User Alias Hints are user-maintained lexicon mappings for interpreting nicknames or shorthand in the question. They are not plot evidence by themselves; use them to understand the question, then answer only from Internal References.\n"
+        "20. Read all retrieved passages before claiming an asked fact or premise is absent. A later action does not disprove an earlier hesitation, and a later identity reveal does not replace the name given in the conversation being asked about. Distinguish scenes and time points explicitly.\n"
+        "21. Answer every detail requested in the original question. When it asks for both a stated name and a friends' nickname, distinguish the two instead of substituting a later true identity. Verify who spoke each quoted claim; another person's introduction is not a self-claim.\n"
+        "22. For each requested detail, find the relevant passage and quote before drawing a conclusion. Rank order is not chronology, and lower-ranked evidence may contain the exact answer."
     )
 
 

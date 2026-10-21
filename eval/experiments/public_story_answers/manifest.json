@@ -1,0 +1,78 @@
+{
+  "dataset": "CLongEval-LStQA",
+  "questions": 991,
+  "contexts": 200,
+  "configs": [
+    "baseline8k",
+    "candidate8k",
+    "candidate12k",
+    "candidate16k"
+  ],
+  "selectors": {
+    "baseline8k": [
+      "raw800",
+      "neighbors",
+      8000
+    ],
+    "candidate8k": [
+      "raw800",
+      "neighbors",
+      8000
+    ],
+    "candidate12k": [
+      "raw800",
+      "neighbors",
+      12000
+    ],
+    "candidate16k": [
+      "raw800",
+      "neighbors",
+      16000
+    ]
+  },
+  "source_contexts_sha256": "8ad1bcea05770da9e1ab8dd523a7e69f5ef8b5ceffb0cd37222f9a50f797574b",
+  "source_retrieval_manifest_sha256": "0575ff6d4c100113a2216bcab2008fd594c2ad3ecdf1651cb63979c778300af2",
+  "inputs_sha256": "7dced052eac2ea5b88e198503f0a04253096eacaada2c8f3bbe677cd6d1600b8",
+  "gold_sha256": "d5b947108d304a1efb5442f66a4ef4e408f54f606521999732ccc7e0dcf05663",
+  "endpoint": "https://api.deepseek.com",
+  "model": "deepseek-flash",
+  "params": {
+    "temperature": 0.1,
+    "max_tokens": 2048,
+    "reasoning_effort": "none",
+    "response_format": {
+      "type": "json_object"
+    }
+  },
+  "logical_answers": 3964,
+  "unique_payloads": 2833,
+  "max_attempts": 3964,
+  "max_requests": 2833,
+  "max_input_chars": 44108220,
+  "logical_input_chars": 57370011,
+  "max_output_tokens_per_request": 2048,
+  "max_output_tokens_total": 5801984,
+  "conservative_output_tokens_total": 8118272,
+  "question_counts_by_bucket": {
+    "small": 294,
+    "medium": 398,
+    "large": 299
+  },
+  "primary": "core_correct_and_supported",
+  "primary_scoring": "独立盲审核心正确且获原文支持，未评分前不推断",
+  "secondary": "最终交付答案的官方CLongEval qa_f1_zh_score；原模型答案F1仅诊断；引用来源坐标与应用grounding；适当拒答",
+  "official_metric_url": "https://github.com/zexuanqiu/CLongEval/blob/81ba789bdbf83b88579c0a0ae780fa04090899cd/metrics.py",
+  "official_metric_commit": "81ba789bdbf83b88579c0a0ae780fa04090899cd",
+  "official_metric_sha256": "fd452104c6a70e03e5e03116e4f542976375cad47f6e34269866b4c606f15c05",
+  "jieba_version": "0.42.1",
+  "candidate_selection": "现有991题上的离线上下文对照筛选，不声称独立留出验证",
+  "gold_enters_api": false,
+  "document_generation_requests": 0,
+  "grounding_rule": "复用原应用enforce_grounding，不新增阻断；跨不连续片段的拼接引用额外坐标审计判false",
+  "embedding_requests": 0,
+  "rerank_requests": 0,
+  "failure_policy": "失败立即停止；SDK及应用重试为0；失败/中断同样占用额度",
+  "cache_policy": "endpoint/model/完整messages/全部params哈希，相同payload只请求一次",
+  "authorization": "pending",
+  "new_api_calls": 0
+}

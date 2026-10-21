@@ -6,6 +6,7 @@ import zipfile
 import pytest
 
 import app_services
+from retrieval import vectorstore
 
 
 class _FakeCollection:
@@ -50,6 +51,11 @@ def test_read_package_manifest_rejects_wrong_package_type(tmp_path) -> None:
 
 def test_import_knowledge_package_rejects_embedding_model_mismatch(tmp_path, monkeypatch) -> None:
     package_path = tmp_path / "mismatch.zip"
+    # 本地模型名现在来自**持久化的集合元数据**(built_embedding_model),不再来自配置标签;
+    # 必须把向量库目录指向一个不存在的路径,否则这个用例会去打开开发机上真实的
+    # chroma_db(既污染真实数据文件,又让断言依赖本机库内容)。
+    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(tmp_path / "no_such_db"))
+    monkeypatch.setattr(vectorstore, "CHROMA_DB_DIR", str(tmp_path / "no_such_db"))
     monkeypatch.setitem(app_services.COLLECTION_METADATA, "embedding_model", "local-model")
     local_model = str(app_services.COLLECTION_METADATA.get("embedding_model"))
     package_model = f"{local_model}-different"
@@ -90,7 +96,7 @@ def test_export_rejects_incomplete_workspace_and_closes_db(tmp_path, monkeypatch
     monkeypatch.setattr(app_services, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
     monkeypatch.setattr(app_services, "_selected_corpora_for_package", lambda _: [corpus])
     monkeypatch.setattr(app_services, "load_vector_db", lambda: vector_db)
-    monkeypatch.setattr(app_services, "_close_vector_db", closed.append)
+    monkeypatch.setattr(app_services, "close_vector_db", closed.append)
 
     with pytest.raises(ValueError, match="Current workspace is incomplete"):
         app_services.export_knowledge_package(target)
@@ -145,7 +151,7 @@ def test_imported_vector_db_is_closed_when_validation_fails(tmp_path, monkeypatc
     closed = []
 
     monkeypatch.setattr(app_services, "load_vector_db", lambda _: vector_db)
-    monkeypatch.setattr(app_services, "_close_vector_db", closed.append)
+    monkeypatch.setattr(app_services, "close_vector_db", closed.append)
 
     with pytest.raises(ValueError, match="Knowledge package is incomplete"):
         app_services._load_validated_import_payloads(

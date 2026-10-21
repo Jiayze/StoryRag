@@ -1,0 +1,117 @@
+{
+  "date": "2026-10-02",
+  "git_baseline": "0580f247ccdbac50a14984167d3a59cff834f0e5",
+  "chunk_decision": {
+    "selected_size": 500,
+    "selected_overlap": 80,
+    "expand_neighbors": true,
+    "neighbors": {
+      "macro_delta": 0.0,
+      "ci95": [
+        -0.06,
+        0.06
+      ],
+      "improved": 1,
+      "worsened": 1,
+      "same": 47
+    },
+    "chunks_coverage": {
+      "macro_delta": 0.0008333333333333318,
+      "ci95": [
+        -0.06,
+        0.0625
+      ],
+      "improved": 1,
+      "worsened": 1,
+      "same": 47
+    },
+    "chunks_mrr": {
+      "macro_delta": 0.014791666666666665,
+      "ci95": [
+        -0.06208333333333333,
+        0.09416666666666666
+      ],
+      "improved": 6,
+      "worsened": 4,
+      "same": 39
+    },
+    "criterion": "800相对500的8K完整证据覆盖CI下界>0且MRR不下降才切换"
+  },
+  "query_comparison": {
+    "full8k": {
+      "macro_delta": 0.020833333333333332,
+      "ci95": [
+        0.0,
+        0.0625
+      ],
+      "improved": 1,
+      "worsened": 0,
+      "same": 48
+    },
+    "rr": {
+      "macro_delta": 0.003749999999999999,
+      "ci95": [
+        -0.06064062499999998,
+        0.07291666666666667
+      ],
+      "improved": 3,
+      "worsened": 3,
+      "same": 43
+    }
+  },
+  "answer_grades": {
+    "off": {
+      "complete_core_answer": 47,
+      "partial": 1,
+      "insufficient": 1
+    },
+    "on": {
+      "complete_core_answer": 46,
+      "json_parse_failure": 1,
+      "partial": 1,
+      "partial_wrong_referent": 1
+    }
+  },
+  "low_confidence": {
+    "off": 14,
+    "on": 14
+  },
+  "complete_and_not_blocked": {
+    "off": 34,
+    "on": 35
+  },
+  "costs": {
+    "embedding_texts": 2182,
+    "embedding_chars": 1217626,
+    "embedding_requests": 139,
+    "rerank_pairs": 3810,
+    "rerank_chars": 1998053,
+    "rerank_requests": 150,
+    "query": {
+      "calls": 49,
+      "prompt_tokens": 44165,
+      "completion_tokens": 10012,
+      "seconds": 53.939496600018174
+    },
+    "answer": {
+      "calls": 98,
+      "prompt_tokens": 498594,
+      "completion_tokens": 37736,
+      "seconds": 216.85041379999893
+    }
+  },
+  "query_llm_enabled": true,
+  "document_llm_enabled": false,
+  "formal_database_unchanged": true,
+  "tests_passed": 296,
+  "lint_passed": true,
+  "limitations": [
+    "现有调优题，无留出集",
+    "单次回答和助手审查，不是盲测",
+    "检索使用精确余弦，未做生产HNSW性能测试",
+    "30题明确引文、19题旧块代理",
+    "正式库仍含旧产物",
+    "官方实验非思考2048输出上限，回答不重试",
+    "4K/8K是离线正文预算，实际回答使用完整检索上下文"
+  ]
+}

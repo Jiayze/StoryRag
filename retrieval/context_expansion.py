@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 
 from core import get_logger
-from llm.client import DEEPSEEK_MODEL, create_deepseek_client, normalize_deepseek_model
+from llm.client import create_deepseek_client, deepseek_model, normalize_deepseek_model
 
 
 logger = get_logger(__name__)
@@ -26,7 +26,7 @@ def decide_chunk_expansions(
     max_candidates: int = 3,
     model: str | None = None,
 ) -> dict[str, ExpansionDecision]:
-    active_model = normalize_deepseek_model(model or DEEPSEEK_MODEL)
+    active_model = normalize_deepseek_model(model or deepseek_model())
     trimmed = [
         {
             "chunk_id": str(item.get("chunk_id", "")).strip(),

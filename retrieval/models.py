@@ -52,6 +52,12 @@ class RankedChunk:
     # an arbitrary tie at 1.0 before top-k selection.
     ranking_score: float = 0.0
     is_context_expansion: bool = False
+    # --- 第 6 路:cross-encoder 重排(默认关闭,见 RAG_RERANK_ENABLED) ---
+    # ``rerank_score`` 是重排模型给出的 [0,1] 相关性分,未启用时为 0.0。
+    # ``base_score`` 记录融合分在混入重排之前的值,便于离线诊断"重排把谁顶上来/踩下去"。
+    rerank_score: float = 0.0
+    base_score: float = 0.0
+    rerank_rank: int = -1
 
 
 @dataclass(frozen=True)

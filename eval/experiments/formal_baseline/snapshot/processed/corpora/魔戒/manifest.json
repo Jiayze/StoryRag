@@ -1,0 +1,40 @@
+{
+  "pipeline_version": "heavy-preprocess-v7-ds",
+  "generated_at": "2026-07-02T14:13:53.362351+00:00",
+  "document_count": 3,
+  "chapter_count": 72,
+  "chunk_count": 1281,
+  "relation_count": 0,
+  "documents": [
+    {
+      "doc_id": "doc_eb1975ebb72992fbdf7a4253",
+      "doc_name": "J·R·R·托尔金 - 魔戒1：魔戒再现.txt",
+      "corpus_name": "魔戒",
+      "relative_path": "魔戒/J·R·R·托尔金 - 魔戒1：魔戒再现.txt",
+      "raw_sha1": "8d6e7bfcd0faea9be58acd02a2fb45ef41f620f2",
+      "normalized_sha1": "a97c409177b9d1e196e2516fdce3aa39f9c88993",
+      "chapter_count": 25,
+      "chunk_count": 484
+    },
+    {
+      "doc_id": "doc_21988cb8111980962c58f2ba",
+      "doc_name": "J·R·R·托尔金 - 魔戒2：双塔奇兵.txt",
+      "corpus_name": "魔戒",
+      "relative_path": "魔戒/J·R·R·托尔金 - 魔戒2：双塔奇兵.txt",
+      "raw_sha1": "6d314a6bd71145bcee18d94eeb03324b6bfcdd6f",
+      "normalized_sha1": "e276278b1affacd7fc46ffa74189392347f7d7e7",
+      "chapter_count": 25,
+      "chunk_count": 437
+    },
+    {
+      "doc_id": "doc_6247ef2ce5a408e8f8787209",
+      "doc_name": "J·R·R·托尔金 - 魔戒3：王者无敌.txt",
+      "corpus_name": "魔戒",
+      "relative_path": "魔戒/J·R·R·托尔金 - 魔戒3：王者无敌.txt",
+      "raw_sha1": "7b402531f4b034696a2ae8602a4fc78f17f1c710",
+      "normalized_sha1": "8aa499eb1e33072f5a8ed524e4397c8cd73bafee",
+      "chapter_count": 22,
+      "chunk_count": 360
+    }
+  ]
+}

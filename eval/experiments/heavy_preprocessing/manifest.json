@@ -1,0 +1,56 @@
+{
+  "endpoint": "https://api.deepseek.com",
+  "model": "deepseek-flash",
+  "books": [
+    {
+      "book": "哈利波特",
+      "chunks": 239,
+      "questions": 25
+    },
+    {
+      "book": "美国众神",
+      "chunks": 543,
+      "questions": 24
+    }
+  ],
+  "max_requests": 782,
+  "max_output_tokens_per_request": 1024,
+  "generation_effort": "none",
+  "source_chars": 601271,
+  "source_and_neighbor_chars": 897616,
+  "input_sha256": "fc0d2d18e1bcd1f7b88faaa039d851487a15c5abf37d14dbddde7a102c70dba4",
+  "prompt_sha256": "453418303e0b1a498aecbfa13f7c8d5457fa882a97ac972560593b76e3f76273",
+  "chunk_chars": 800,
+  "overlap_chars": 120,
+  "profile": {
+    "fetch_k": 56,
+    "keyword_fetch_k": 8,
+    "max_keywords": 6,
+    "dense_weight": 0.55,
+    "lexical_weight": 0.2,
+    "metadata_weight": 0.15,
+    "summary_weight": 0.1,
+    "relation_weight": 0.12,
+    "position_weight": 0.0,
+    "min_hybrid_score": 0.0,
+    "max_distance": null,
+    "exact_keyword_first": false,
+    "expand_neighbors": false,
+    "rerank_enabled": true,
+    "rerank_weight": 1.0,
+    "rerank_top_n": 120,
+    "rerank_fusion": "blend",
+    "rerank_model": "BAAI/bge-reranker-v2-m3",
+    "rerank_timeout": 60.0
+  },
+  "dense_budget": 56,
+  "raw_reserved": 40,
+  "secondary_budget": 16,
+  "generation_contains_eval_questions": false,
+  "rerank_remote_allowed": false,
+  "primary_metric": "宏平均最终 top10 的完整原文证据 MRR",
+  "minimum_mrr_gain": 0.03,
+  "family_alpha": 0.05,
+  "comparisons": 3,
+  "decision_rule": "有效完整评测；配对分层 bootstrap 校正后三组的区间下界>0；MRR 增益>=0.03；完整证据 R10 不下降"
+}

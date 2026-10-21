@@ -3,6 +3,9 @@ from __future__ import annotations
 from llm.schemas import ServiceResponse
 from llm.validation import mark_low_confidence
 
+from llm.prompts import build_answer_messages
+from llm.validation import enforce_grounding, quotes_supported_by_context
+
 
 def test_mark_low_confidence_keeps_answer_without_redundant_labels() -> None:
     response = ServiceResponse(
@@ -21,3 +24,37 @@ def test_mark_low_confidence_keeps_answer_without_redundant_labels() -> None:
     assert "模型原始回答" not in downgraded.answer
     assert "系统没有把下面内容当作可靠结论" not in downgraded.answer
     assert "证据无法逐字校验。" not in downgraded.answer
+
+
+def test_quote_accepts_equivalent_punctuation_and_outer_quote_marks():
+    assert quotes_supported_by_context(["“好了，四十五。就这么定了。”"], "好了,四十五。就这么定了。")
+    assert quotes_supported_by_context(["“你是康沃尔郡人？”"], '“你是康沃尔郡人?”')
+
+
+def test_quote_rejects_deleted_words_changed_names_and_stitched_spans():
+    assert not quotes_supported_by_context(["哈利骑上扫帚。"], "哈利没有骑上扫帚。")
+    assert not quotes_supported_by_context(["纳威·隆巴顿"], "纳威-隆巴顿")
+    assert not quotes_supported_by_context(["第一项罗恩下赢了棋"], "第一项罗恩脸红了。随后他下赢了棋")
+    assert not quotes_supported_by_context(["她说：我想活过来。"], "她说：我想真正地活过来。")
+
+
+def _grounded(answer, context, quotes):
+    response = ServiceResponse(is_related=True, answer=answer, reason="检索证据支持。", evidence_quotes=quotes)
+    return enforce_grounding(response, build_answer_messages(context_text=context, question="他说了什么？"))
+
+
+def test_prior_signal_in_verified_direct_speech_is_not_model_prior():
+    response = _grounded("南西先生说“我知道你会的，格迪昂。”", '“我知道你会的,格迪昂。”南西先生说。',
+                         ['“我知道你会的，格迪昂。”南西先生说。'])
+    assert not response.is_blocked
+
+
+def test_prior_claim_outside_quote_remains_blocked():
+    response = _grounded("南西说“我知道你会的。”另外我知道他去了英国。", '南西说：“我知道你会的。”',
+                         ['“我知道你会的。”'])
+    assert response.is_blocked
+
+
+def test_unsupported_quote_with_prior_signal_remains_blocked():
+    response = _grounded("他说“我知道你去过英国。”", '他说：“我知道你会的。”', ['“我知道你会的。”'])
+    assert response.is_blocked

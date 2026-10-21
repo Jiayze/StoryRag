@@ -1894,7 +1894,8 @@ def _split_text(text: str) -> list[str]:
 def _segment_text(text: str) -> list[str]:
     parts = re.split(r"(\n\n+|\n|[。！？；!?])", text)
     if len(parts) == 1:
-        return _force_split(text)
+        # 分句阶段只切连续片段，重叠由外层组块统一添加，避免重复拼接正文。
+        return _force_split(text, overlap=0)
 
     segments: list[str] = []
     cursor = ""
@@ -1914,18 +1915,18 @@ def _segment_text(text: str) -> list[str]:
         if len(segment) <= CHUNK_SIZE:
             normalized.append(segment)
             continue
-        normalized.extend(_force_split(segment))
+        normalized.extend(_force_split(segment, overlap=0))
     return normalized
 
 
-def _force_split(text: str) -> list[str]:
+def _force_split(text: str, *, overlap: int | None = None) -> list[str]:
     text = text.strip()
     if not text:
         return []
 
     chunks: list[str] = []
     start = 0
-    step = max(CHUNK_SIZE - CHUNK_OVERLAP, 1)
+    step = max(CHUNK_SIZE - (CHUNK_OVERLAP if overlap is None else overlap), 1)
     while start < len(text):
         end = min(start + CHUNK_SIZE, len(text))
         chunks.append(text[start:end])

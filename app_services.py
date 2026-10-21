@@ -4,7 +4,6 @@ import json
 import shutil
 import os
 import retrieval.config as retrieval_config
-import retrieval.embedding as retrieval_embedding
 import tempfile
 import zipfile
 from datetime import datetime, timezone
@@ -25,7 +24,6 @@ from knowledge_base import (
     reorder_corpus_volumes,
     update_corpus_vector_db_incremental,
 )
-from knowledge_base.service import _close_vector_db
 from llm import create_deepseek_client, ensure_embedding_key, list_compatible_models, normalize_deepseek_model
 from preprocessing.storage import (
     CORPORA_DIRNAME,
@@ -37,10 +35,20 @@ from preprocessing.storage import (
     save_aliases,
 )
 from qa import answer_with_evidence, build_followup_payload_options
-from retrieval import CHROMA_COLLECTION_NAME, CHROMA_DB_DIR, COLLECTION_METADATA, PROCESSED_DIR, load_vector_db
+from retrieval import (
+    CHROMA_COLLECTION_NAME,
+    CHROMA_DB_DIR,
+    COLLECTION_METADATA,
+    PROCESSED_DIR,
+    close_vector_db,
+    embedding_model,
+    load_vector_db,
+    read_collection_info,
+)
 from env_loader import resolve_project_path
 from core import get_logger
-from core.config import CHUNK_OVERLAP, CHUNK_SIZE, DEFAULT_TOP_K
+from core.config import CHUNK_OVERLAP, CHUNK_SIZE, DEFAULT_TOP_K, EMBEDDING_MODEL_DEFAULT
+from core.http_headers import EXTRA_HEADERS_SETTING
 
 logger = get_logger(__name__)
 
@@ -72,7 +80,8 @@ def require_app_client():
 
 
 def ensure_build_runtime() -> None:
-    ensure_embedding_key()
+    if retrieval_config.embedding_mode() == "api":
+        ensure_embedding_key()
 
 
 def safe_load_vector_db():
@@ -81,6 +90,24 @@ def safe_load_vector_db():
         return vector_db, int(vector_db._collection.count())
     except Exception:
         return None, 0
+
+
+def count_indexed_vectors() -> int:
+    """打开向量库数一下条数后**立刻关闭**。
+
+    只为了拿个计数就别把客户端留着:Chroma 的共享 System 会一直持有 SQLite /
+    HNSW 文件句柄,``del`` / GC 都不释放,Windows 上会让随后的强制重建
+    (``shutil.rmtree``)报 WinError 32。GUI 每次刷新工作区都会走这里,
+    泄漏一次就等于整个进程生命周期都锁着库。
+    """
+    vector_db = None
+    try:
+        vector_db = load_vector_db()
+        return int(vector_db._collection.count())
+    except Exception:
+        return 0
+    finally:
+        close_vector_db(vector_db)
 
 
 def safe_load_processed_manifest() -> dict[str, Any]:
@@ -124,13 +151,14 @@ def rebuild_knowledge_base_from_local_files(
     if not saved_paths:
         raise ValueError("No valid local txt files were selected for import.")
     _emit_progress(progress_callback, 4, f"已复制 {len(saved_paths)} 个文件，开始构建向量库")
-    build_corpus_vector_db(
+    built_db, _documents = build_corpus_vector_db(
         corpus_name,
         file_paths=saved_paths,
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )
+    close_vector_db(built_db)  # 没人再用了,留着会把向量库锁到进程结束
     file_count = len(get_all_txt_files(DOC_DIR))
     _emit_progress(progress_callback, 100, "知识库构建完成")
     return saved_paths, file_count
@@ -145,12 +173,13 @@ def rebuild_selected_corpus(
 ) -> int:
     ensure_build_runtime()
     _emit_progress(progress_callback, 1, f"开始重建知识库“{corpus_name}”")
-    rebuild_existing_corpus(
+    rebuilt_db, _documents = rebuild_existing_corpus(
         corpus_name,
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )
+    close_vector_db(rebuilt_db)  # 重建完不关,下一次重建的 rmtree 就会撞上自己刚锁住的库
     _emit_progress(progress_callback, 100, "知识库重建完成")
     return len(get_all_txt_files(DOC_DIR))
 
@@ -169,13 +198,14 @@ def update_corpus_incrementally(
     if not saved_paths:
         raise ValueError("No valid local txt files were selected for incremental update.")
     _emit_progress(progress_callback, 4, f"已复制 {len(saved_paths)} 个文件，开始增量更新")
-    _, _, stats = update_corpus_vector_db_incremental(
+    updated_db, _documents, stats = update_corpus_vector_db_incremental(
         corpus_name,
         file_paths=saved_paths,
         llm_model=normalize_deepseek_model(model) if model else None,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )
+    close_vector_db(updated_db)
     stats["saved_files"] = len(saved_paths)
     stats["file_count"] = len(get_all_txt_files(DOC_DIR))
     _emit_progress(progress_callback, 100, "增量更新完成")
@@ -372,7 +402,7 @@ def load_workspace_snapshot() -> dict[str, Any]:
     manifest = safe_load_processed_manifest()
     corpora = safe_list_processed_corpora()
     indexed_files = get_all_txt_files(DOC_DIR)
-    _, vector_chunk_count = safe_load_vector_db()
+    vector_chunk_count = count_indexed_vectors()
     return {
         "manifest": manifest,
         "corpora": corpora,
@@ -391,10 +421,17 @@ def load_runtime_settings() -> dict[str, str]:
         "SILICONFLOW_API_KEY": os.getenv("SILICONFLOW_API_KEY", ""),
         "SILICONFLOW_API_BASE": os.getenv("SILICONFLOW_API_BASE", "https://api.siliconflow.cn/v1"),
         "RAG_EMBEDDING_MODEL": os.getenv("RAG_EMBEDDING_MODEL", "BAAI/bge-m3"),
+        "RAG_EMBEDDING_MODE": os.getenv("RAG_EMBEDDING_MODE", "api"),
+        "RAG_LATE_CHUNKING_MODEL": os.getenv("RAG_LATE_CHUNKING_MODEL", "BAAI/bge-m3"),
+        "RAG_LATE_CHUNKING_WINDOW_TOKENS": os.getenv("RAG_LATE_CHUNKING_WINDOW_TOKENS", "7000"),
+        "RAG_LATE_CHUNKING_OVERLAP_TOKENS": os.getenv("RAG_LATE_CHUNKING_OVERLAP_TOKENS", "500"),
+        "RAG_LATE_CHUNKING_CACHE_DIR": os.getenv("RAG_LATE_CHUNKING_CACHE_DIR", "cache/hf/hub"),
+        "RAG_LATE_CHUNKING_DEVICE": os.getenv("RAG_LATE_CHUNKING_DEVICE", "cpu"),
         "RAG_TOP_K": os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K)),
         "RAG_PREPROCESS_ALLOW_FALLBACK": os.getenv("RAG_PREPROCESS_ALLOW_FALLBACK", "false"),
         "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": os.getenv("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true"),
         "STORYRAG_SHOW_DEBUG_PANEL": os.getenv("STORYRAG_SHOW_DEBUG_PANEL", "0"),
+        EXTRA_HEADERS_SETTING: os.getenv(EXTRA_HEADERS_SETTING, ""),
     }
 
 
@@ -454,10 +491,17 @@ def save_runtime_settings(settings: dict[str, str]) -> None:
         "SILICONFLOW_API_KEY",
         "SILICONFLOW_API_BASE",
         "RAG_EMBEDDING_MODEL",
+        "RAG_EMBEDDING_MODE",
+        "RAG_LATE_CHUNKING_MODEL",
+        "RAG_LATE_CHUNKING_WINDOW_TOKENS",
+        "RAG_LATE_CHUNKING_OVERLAP_TOKENS",
+        "RAG_LATE_CHUNKING_CACHE_DIR",
+        "RAG_LATE_CHUNKING_DEVICE",
         "RAG_TOP_K",
         "RAG_PREPROCESS_ALLOW_FALLBACK",
         "RAG_QUERY_PREPROCESS_USE_DEEPSEEK",
         "STORYRAG_SHOW_DEBUG_PANEL",
+        EXTRA_HEADERS_SETTING,
     }
     env_path = resolve_project_path(None, ".env")
     existing_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
@@ -487,24 +531,95 @@ def save_runtime_settings(settings: dict[str, str]) -> None:
 
 
 def _apply_runtime_settings(settings: dict[str, str]) -> None:
-    embedding_model = settings.get("RAG_EMBEDDING_MODEL")
-    embedding_base = settings.get("SILICONFLOW_API_BASE")
-    embedding_key = settings.get("SILICONFLOW_API_KEY")
-    if embedding_model:
-        retrieval_config.EMBEDDING_MODEL = embedding_model
-        retrieval_config.COLLECTION_METADATA["embedding_model"] = embedding_model
-        retrieval_embedding.EMBEDDING_MODEL = embedding_model
-    if embedding_base:
-        retrieval_config.EMBEDDING_API_BASE = embedding_base
-        retrieval_embedding.EMBEDDING_API_BASE = embedding_base
-    if embedding_key:
-        retrieval_config.EMBEDDING_API_KEY = embedding_key
-        retrieval_embedding.EMBEDDING_API_KEY = embedding_key
+    # 凭证/接口地址/模型名已在各自模块按调用实时读取(见 llm/client.py、
+    # retrieval/config.py),这里只需同步 embedding 模型名相关的派生常量。
+    if "RAG_EMBEDDING_MODEL" not in settings:
+        return
+    # 空值也必须同步:用户"先保存过 model-A、再清空输入框保存"时,若在这里跳过,
+    # 进程内会继续用陈旧的 model-A,而**下一个进程**实际生效的是默认模型 ——
+    # 于是"清空后要不要提醒重建"的判断会依赖进程,静默漏提醒。
+    embedding_model = str(settings.get("RAG_EMBEDDING_MODEL") or "").strip() or EMBEDDING_MODEL_DEFAULT
+    retrieval_config.EMBEDDING_MODEL = embedding_model
+    retrieval_config.COLLECTION_METADATA["embedding_model"] = embedding_model
+
+
+def configured_embedding_model() -> str:
+    """当前配置里的 embedding 模型名(会随保存设置立刻变化)。"""
+    return str(COLLECTION_METADATA.get("embedding_model", "") or "").strip()
+
+
+def built_embedding_model() -> str:
+    """向量库里真实使用的 embedding 模型名(建库时写入)。
+
+    读不到集合元数据时回退到当前配置值(等于退回"标签当事实");此时
+    :func:`retrieval.vectorstore.read_collection_info` 会打 warning 说明发生了回退,
+    不会静默。
+    """
+    recorded = read_collection_info().embedding_model
+    return recorded or configured_embedding_model()
+
+
+def embedding_model_change_notice(new_model: str) -> str:
+    """保存设置后判断是否需要提醒重建向量库;需要时返回文案,否则返回空串。
+
+    只在"库里已经有向量、且记录的模型与新配置不同"时提醒 —— 此时查询向量由新
+    模型计算、和库里的旧向量比对,同维度会静默失真,不同维度会直接报错。
+
+    ``new_model`` 为空(用户清空了模型输入框)时按**实际生效的模型**判断:
+    空值会回退到默认模型,而"回退成默认模型"同样可能和库里的模型不一致,
+    不能因为输入框是空的就不提醒。
+    """
+    new_model = str(new_model or "").strip() or embedding_model()
+    if not new_model:
+        return ""
+    info = read_collection_info()
+    if not info.available or info.vector_count <= 0:
+        return ""
+    if not info.embedding_model or info.embedding_model == new_model:
+        return ""
+    return (
+        f"向量库当前是用「{info.embedding_model}」建立的(共 {info.vector_count} 条向量),"
+        f"而新配置是「{new_model}」。\n\n"
+        "已有的向量不会自动重算:\n"
+        "  · 提问时会用新模型计算查询向量,却和旧模型的向量比相似度,结果可能严重失真;\n"
+        "  · 两个模型维度不同时,提问会直接报维度错误;\n"
+        "  · 导出的建库包会按旧模型标注,导入到别处时校验依据也会跟着错。\n\n"
+        "请点击「强制重建」重新建库,让向量与新模型一致。"
+    )
 
 
 PACKAGE_MANIFEST_NAME = "storyrag_package_manifest.json"
 PACKAGE_TYPE = "storyrag_kb_package"
 PACKAGE_VERSION = 1
+
+
+def _embedding_signature(metadata: dict[str, Any]) -> dict[str, Any]:
+    """旧库和旧建库包未记录的编码方式按原来的 API 路径解释。"""
+    return {
+        "embedding_model": str(metadata.get("embedding_model") or "").strip(),
+        "embedding_mode": str(metadata.get("embedding_mode") or "api").strip(),
+        "embedding_pooling": str(metadata.get("embedding_pooling") or "provider").strip(),
+        "late_chunking_window_tokens": int(metadata.get("late_chunking_window_tokens") or 0),
+        "late_chunking_overlap_tokens": int(metadata.get("late_chunking_overlap_tokens") or 0),
+    }
+
+
+def _collection_embedding_signature(info) -> dict[str, Any]:
+    return _embedding_signature({
+        "embedding_model": info.embedding_model,
+        "embedding_mode": info.embedding_mode,
+        "embedding_pooling": info.embedding_pooling,
+        "late_chunking_window_tokens": info.late_chunking_window_tokens,
+        "late_chunking_overlap_tokens": info.late_chunking_overlap_tokens,
+    })
+
+
+def _built_embedding_signature() -> dict[str, Any]:
+    """复制向量时依据持久化记录,不能让当前设置改写来源标签。"""
+    info = read_collection_info()
+    if info.available:
+        return _collection_embedding_signature(info)
+    return _embedding_signature(retrieval_config.embedding_collection_metadata())
 
 
 def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str] | None = None) -> dict[str, Any]:
@@ -522,7 +637,7 @@ def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str
     try:
         vector_counts = _validate_vector_counts(vector_db, corpora, source_label="Current workspace")
     finally:
-        _close_vector_db(vector_db)
+        close_vector_db(vector_db)
 
     package_manifest = {
         "package_type": PACKAGE_TYPE,
@@ -530,7 +645,7 @@ def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str
         "created_at": datetime.now(timezone.utc).isoformat(),
         "app_name": "StoryRAG",
         "corpora": corpora,
-        "embedding_model": str(COLLECTION_METADATA.get("embedding_model", "")),
+        **_built_embedding_signature(),
         "chroma_collection": CHROMA_COLLECTION_NAME,
         "source_paths": {
             "docs": str(DOC_DIR),
@@ -570,14 +685,19 @@ def inspect_knowledge_package(zip_path: str | Path) -> dict[str, Any]:
     local_names = set(available_corpus_names())
     names = [str(item.get("corpus_name", "")).strip() for item in corpora if isinstance(item, dict)]
     conflicts = sorted(name for name in names if name and name in local_names)
+    package_signature = _embedding_signature(payload)
+    local_signature = _built_embedding_signature()
     return {
         "path": str(path),
         "manifest": payload,
         "corpora": corpora,
         "corpus_names": names,
         "conflicts": conflicts,
-        "embedding_model": str(payload.get("embedding_model", "")),
-        "local_embedding_model": str(COLLECTION_METADATA.get("embedding_model", "")),
+        **package_signature,
+        "local_embedding_signature": local_signature,
+        # 与本机对比时用"库里真实建库用的模型",而不是可能已经过期的配置标签
+        "local_embedding_model": local_signature["embedding_model"],
+        "configured_embedding_model": configured_embedding_model(),
     }
 
 
@@ -589,6 +709,26 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
         raise ValueError(
             f"Embedding model mismatch: package uses '{package_model}', current app uses '{local_model}'. "
             "Please use the same embedding model or rebuild the imported corpus."
+        )
+    package_signature = _embedding_signature(info)
+    local_signature = info.get("local_embedding_signature") or _embedding_signature({
+        "embedding_model": local_model,
+    })
+    encoding_keys = (
+        "embedding_mode",
+        "embedding_pooling",
+        "late_chunking_window_tokens",
+        "late_chunking_overlap_tokens",
+    )
+    mismatches = [key for key in encoding_keys if package_signature[key] != local_signature[key]]
+    if mismatches:
+        details = ", ".join(
+            f"{key}: package={package_signature[key]!r}, local={local_signature[key]!r}"
+            for key in mismatches
+        )
+        raise ValueError(
+            f"Embedding configuration mismatch ({details}). "
+            "Please use the same encoding configuration or rebuild the imported corpus."
         )
     conflicts = list(info.get("conflicts", []))
     if conflicts and not overwrite_corpora:
@@ -606,6 +746,9 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
             raise ValueError("Package contains no valid corpora.")
 
         _validate_imported_artifacts(temp_dir, corpora)
+        package_collection = read_collection_info(temp_dir / "chroma_db")
+        if package_collection.available and _collection_embedding_signature(package_collection) != package_signature:
+            raise ValueError("Package embedding metadata does not match its stored vector collection.")
         imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
         local_db = load_vector_db()
         rollback_dir = temp_dir / "rollback"
@@ -633,7 +776,7 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
             )
             raise
         finally:
-            _close_vector_db(local_db)
+            close_vector_db(local_db)
 
     return {"corpus_names": corpus_names, "corpus_count": len(corpus_names), "conflicts": conflicts}
 
@@ -769,7 +912,7 @@ def _load_validated_import_payloads(
                 )
             payloads[corpus_name] = normalized
     finally:
-        _close_vector_db(imported_db)
+        close_vector_db(imported_db)
     return payloads
 
 
@@ -975,22 +1118,29 @@ def ask_story_question(
     active_model = normalize_deepseek_model(model) if model else None
     active_client = client or require_app_client()
     active_vector_db = vector_db
+    opened_here = False
     if active_vector_db is None:
         active_vector_db, _ = safe_load_vector_db()
+        opened_here = True
     if active_vector_db is None:
         raise RuntimeError("Vector DB is not available. Build or load a corpus first.")
 
-    retrieval_result, validated_res = answer_with_evidence(
-        client=active_client,
-        vector_db=active_vector_db,
-        question=question,
-        corpus_names=corpus_names,
-        search_scope=search_scope,
-        question_history=question_history,
-        selected_contexts=selected_contexts,
-        model=active_model,
-        top_k=normalize_top_k(top_k if top_k is not None else os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K))),
-    )
+    try:
+        retrieval_result, validated_res = answer_with_evidence(
+            client=active_client,
+            vector_db=active_vector_db,
+            question=question,
+            corpus_names=corpus_names,
+            search_scope=search_scope,
+            question_history=question_history,
+            selected_contexts=selected_contexts,
+            model=active_model,
+            top_k=normalize_top_k(top_k if top_k is not None else os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K))),
+        )
+    finally:
+        # 自己开的客户端自己关:不关就等于每次提问都把向量库锁死在进程里。
+        if opened_here:
+            close_vector_db(active_vector_db)
     return {
         "retrieval_result": retrieval_result,
         "validated_response": validated_res,

@@ -1,0 +1,134 @@
+{
+  "date": "2026-10-02",
+  "tests_passed": 310,
+  "lint_passed": true,
+  "formal_sqlite_unchanged": true,
+  "retrieval_comparison": {
+    "rr": {
+      "macro_delta": 0.0375,
+      "ci95": [
+        -0.014583333333333332,
+        0.09583333333333333
+      ],
+      "improved": 3,
+      "worsened": 1,
+      "same": 45
+    },
+    "full8k": {
+      "macro_delta": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ],
+      "improved": 0,
+      "worsened": 0,
+      "same": 49
+    }
+  },
+  "stage_gold_counts": {
+    "merged_candidates": {
+      "any_gold": 48,
+      "full_gold": 44,
+      "questions": 49
+    },
+    "rerank_input": {
+      "any_gold": 48,
+      "full_gold": 44,
+      "questions": 49
+    },
+    "post_filter": {
+      "any_gold": 48,
+      "full_gold": 44,
+      "questions": 49
+    },
+    "selected_top_k": {
+      "any_gold": 48,
+      "full_gold": 41,
+      "questions": 49
+    }
+  },
+  "answer_review": {
+    "prior_on": {
+      "complete_core": 45,
+      "partial": 3,
+      "other_failure": 1,
+      "low_confidence": 14
+    },
+    "preliminary": {
+      "complete_core": 44,
+      "partial": 4,
+      "other_failure": 1,
+      "low_confidence": 1
+    },
+    "final": {
+      "complete_core": 47,
+      "partial": 2,
+      "other_failure": 0,
+      "low_confidence": 1
+    }
+  },
+  "validation_replay": {
+    "off": {
+      "before": 14,
+      "after": 2
+    },
+    "on": {
+      "before": 14,
+      "after": 3
+    }
+  },
+  "additional_answer_error": {
+    "hp-23": "核心地址正确，但新增猫头鹰又把信送到礁石小屋的错误补充；原文是海格交信，之后放飞回信猫头鹰。旧开启组没有这句，属于明确新增退步。"
+  },
+  "format_retry_blocked": false,
+  "quote_retry_blocked": true,
+  "costs": {
+    "embedding": {
+      "texts": {
+        "added": 128,
+        "cumulative": 2310
+      },
+      "chars": {
+        "added": 6113,
+        "cumulative": 1223739
+      }
+    },
+    "rerank": {
+      "pairs": {
+        "added": 1695,
+        "cumulative": 5505
+      },
+      "chars": {
+        "added": 814024,
+        "cumulative": 2812077
+      }
+    },
+    "official": {
+      "query": {
+        "calls": 49,
+        "input_tokens": 47889,
+        "output_tokens": 9721
+      },
+      "answer": {
+        "calls": 49,
+        "input_tokens": 247284,
+        "output_tokens": 19781
+      },
+      "answer_refined": {
+        "calls": 49,
+        "input_tokens": 254193,
+        "output_tokens": 19496
+      },
+      "format_retry": {
+        "calls": 1,
+        "input_tokens": 5155,
+        "output_tokens": 324
+      },
+      "quote_retry": {
+        "calls": 1,
+        "input_tokens": 6125,
+        "output_tokens": 405
+      }
+    }
+  }
+}

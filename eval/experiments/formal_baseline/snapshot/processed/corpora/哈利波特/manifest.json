@@ -1,0 +1,20 @@
+{
+  "pipeline_version": "heavy-preprocess-v7-ds",
+  "generated_at": "2026-06-20T11:40:27.045033+00:00",
+  "document_count": 1,
+  "chapter_count": 17,
+  "chunk_count": 391,
+  "relation_count": 437,
+  "documents": [
+    {
+      "doc_id": "doc_5599e63de75b3949ca8e74a0",
+      "doc_name": "1哈利波特与魔法石.txt",
+      "corpus_name": "哈利波特",
+      "relative_path": "哈利波特/1哈利波特与魔法石.txt",
+      "raw_sha1": "9238fac6643b379d991d591acd16f01ea534e7b5",
+      "normalized_sha1": "1ff09e1bcfec23eefcabdb9b026f49b6f8795a54",
+      "chapter_count": 17,
+      "chunk_count": 391
+    }
+  ]
+}

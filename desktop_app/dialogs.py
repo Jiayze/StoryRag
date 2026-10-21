@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from core.http_headers import EXTRA_HEADERS_SETTING
+
 from .widgets import DropdownSelect
 
 
@@ -272,11 +274,19 @@ class BuildProgressDialog(QDialog):
 
 
 class CorpusTargetDialog(QDialog):
-    def __init__(self, corpus_names: list[str], parent=None) -> None:
+    """选择新文本的导入目标。
+
+    “新建知识库”和“导入到现有知识库”是二选一：切换单选项时只显示当前模式
+    对应的输入区，不再同时把另一个输入区摆在界面上。
+    ``locked_mode`` 供增量更新这类只允许既有知识库的入口锁定模式(会隐藏另一项)。
+    """
+
+    def __init__(self, corpus_names: list[str], parent=None, *, locked_mode: str | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("选择导入目标")
         self.setModal(True)
         self.resize(420, 220)
+        self._has_existing = bool(corpus_names)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
@@ -304,7 +314,6 @@ class CorpusTargetDialog(QDialog):
 
         self.existing_combo = DropdownSelect(max_popup_height=180)
         self.existing_combo.addItems(corpus_names)
-        self.existing_combo.setEnabled(bool(corpus_names))
 
         new_box = QWidget()
         new_layout = QVBoxLayout(new_box)
@@ -321,6 +330,7 @@ class CorpusTargetDialog(QDialog):
         existing_layout.addWidget(QLabel("现有知识库"))
         existing_layout.addWidget(self.existing_combo)
         root.addWidget(existing_box)
+        self.new_box = new_box
         self.existing_box = existing_box
 
         tip = QLabel("导入后只会重建目标知识库，不会动其他小说。")
@@ -332,9 +342,20 @@ class CorpusTargetDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+        self.buttons = buttons
+        self.new_name_input.textChanged.connect(self._sync_ok_button)
+        self.existing_combo.currentTextChanged.connect(self._sync_ok_button)
 
-        self.new_radio.toggled.connect(self._sync_mode)
+        if locked_mode == "existing":
+            self.existing_radio.setChecked(True)
+            self.new_radio.setVisible(False)
+        elif locked_mode == "new":
+            self.new_radio.setChecked(True)
+            self.existing_radio.setVisible(False)
+        else:
+            self.new_radio.toggled.connect(self._sync_mode)
         self._sync_mode()
+        self._sync_ok_button()
 
     def selected_corpus_name(self) -> str:
         if self.new_radio.isChecked():
@@ -347,8 +368,97 @@ class CorpusTargetDialog(QDialog):
 
     def _sync_mode(self) -> None:
         is_new = self.new_radio.isChecked()
+        self.new_box.setVisible(is_new)
+        self.existing_box.setVisible(not is_new)
         self.new_name_input.setEnabled(is_new)
-        self.existing_box.setEnabled(not is_new)
+        self.existing_combo.setEnabled(not is_new and self._has_existing)
+        self._sync_ok_button()
+
+    def _sync_ok_button(self, *_args) -> None:
+        """名称/知识库为空时直接禁用 OK,避免点击"确定"却没有任何反应。"""
+        ok_button = self.buttons.button(QDialogButtonBox.Ok)
+        if ok_button is not None:
+            ok_button.setEnabled(bool(self.selected_corpus_name()))
+
+
+class CorpusPickerDialog(QDialog):
+    """从现有知识库中挑选一个(强制重建等单库操作用)。"""
+
+    def __init__(
+        self,
+        corpus_names: list[str],
+        parent=None,
+        *,
+        title: str = "选择知识库",
+        label: str = "知识库",
+        tip: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.resize(420, 170)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        heading = QLabel(title)
+        heading.setProperty("sectionTitle", True)
+        root.addWidget(heading)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel(label))
+        self.corpus_combo = DropdownSelect(max_popup_height=220)
+        self.corpus_combo.addItems(corpus_names)
+        row.addWidget(self.corpus_combo, 1)
+        root.addLayout(row)
+
+        if tip:
+            tip_label = QLabel(tip)
+            tip_label.setProperty("muted", True)
+            tip_label.setWordWrap(True)
+            root.addWidget(tip_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+        self.buttons = buttons
+        self.corpus_combo.currentTextChanged.connect(self._sync_ok_button)
+        self._sync_ok_button()
+
+    def selected_corpus_name(self) -> str:
+        return self.corpus_combo.currentText().strip()
+
+    def accept(self) -> None:
+        if self.selected_corpus_name():
+            super().accept()
+
+    def _sync_ok_button(self, *_args) -> None:
+        ok_button = self.buttons.button(QDialogButtonBox.Ok)
+        if ok_button is not None:
+            ok_button.setEnabled(bool(self.selected_corpus_name()))
+
+
+class JsonSettingsField(QPlainTextEdit):
+    """多行 JSON 输入框,对外提供与 ``QLineEdit`` 相同的 ``text()/setText()`` 接口。
+
+    为什么要多行:自定义请求头是一个 JSON 对象,挤在一行里既难读也难改。
+    设置页其余字段都是 ``QLineEdit``(读取走 ``field.text()``、写入走 ``setText()``),
+    所以这里做成"显示多行、接口不变"的适配器,避免为它单独改一遍读写逻辑。
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setTabChangesFocus(True)
+        self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.setFixedHeight(64)
+
+    def text(self) -> str:  # noqa: N802 — 与 QLineEdit 对齐
+        return self.toPlainText()
+
+    def setText(self, value: str) -> None:  # noqa: N802 — 与 QLineEdit 对齐
+        self.setPlainText(value)
 
 
 class SettingsDialog(QDialog):
@@ -360,6 +470,7 @@ class SettingsDialog(QDialog):
         "SILICONFLOW_API_BASE": "Embedding API Base",
         "RAG_EMBEDDING_MODEL": "Embedding 模型",
         "RAG_TOP_K": "最终保留数量（top_k）",
+        "RAG_EXTRA_HEADERS_JSON": "自定义请求头（JSON）",
     }
 
     FIELD_HINTS = {
@@ -370,6 +481,7 @@ class SettingsDialog(QDialog):
         "SILICONFLOW_API_BASE": "例如：https://api.siliconflow.cn/v1",
         "RAG_EMBEDDING_MODEL": "例如：BAAI/bge-m3",
         "RAG_TOP_K": "1 到 10，默认 3",
+        "RAG_EXTRA_HEADERS_JSON": '例如：{"x-opencode-session": "my-session"}；使用 opencode 接口时该项可留空（会自动带上会话标识）',
     }
 
     def __init__(self, settings: dict[str, str], parent=None) -> None:
@@ -409,7 +521,7 @@ class SettingsDialog(QDialog):
         form.setVerticalSpacing(10)
 
         for key, label in self.FIELD_LABELS.items():
-            field = QLineEdit()
+            field = JsonSettingsField() if key == EXTRA_HEADERS_SETTING else QLineEdit()
             field.setText(settings.get(key, ""))
             field.setPlaceholderText(self.FIELD_HINTS.get(key, ""))
             if key.endswith("API_KEY"):

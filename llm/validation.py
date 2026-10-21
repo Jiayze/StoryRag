@@ -21,6 +21,10 @@ FALSE_SIGNAL_PATTERNS = (
 )
 VALID_PREMISE_STATUS = {"supported", "partially_supported", "unsupported", "contradicted"}
 VALID_ANSWER_MODE = {"direct", "corrected", "partial", "insufficient"}
+PUNCTUATION_TRANSLATION = str.maketrans({
+    "，": ",", "；": ";", "：": ":", "？": "?", "！": "!", "（": "(", "）": ")",
+    "“": '"', "”": '"', "「": '"', "」": '"', "‘": "'", "’": "'",
+})
 
 
 def enforce_grounding(
@@ -44,9 +48,13 @@ def enforce_grounding(
         "direct",
     )
 
-    if any(signal in validated_data.reason for signal in FALSE_SIGNAL_PATTERNS) or any(
-        signal in validated_data.answer for signal in FALSE_SIGNAL_PATTERNS
-    ):
+    # 原文中的直接引语可能包含“我知道”；只排除能在上下文逐字找到的引语。
+    signal_text = normalize_text(f"{validated_data.answer}\n{validated_data.reason}")
+    normalized_context = normalize_text(context_text)
+    for match in re.finditer(r'''(["'])(.+?)\1''', signal_text):
+        if match.group(2) in normalized_context:
+            signal_text = signal_text.replace(match.group(0), "")
+    if any(signal in signal_text for signal in FALSE_SIGNAL_PATTERNS):
         return mark_low_confidence(
             validated_data,
             "回答包含外部常识或先验推断信号，未严格受检索片段约束。",
@@ -127,6 +135,9 @@ def quotes_supported_by_context(quotes, context_text: str) -> bool:
 
     for quote in quotes:
         normalized_quote = normalize_text(quote)
+        # 引文两端引号只表示引用边界，正文内部标点和文字仍须连续匹配。
+        if len(normalized_quote) >= 2 and normalized_quote[0] == normalized_quote[-1] and normalized_quote[0] in {'"', "'"}:
+            normalized_quote = normalized_quote[1:-1]
         if not normalized_quote:
             return False
         if normalized_quote not in normalized_context:
@@ -135,7 +146,7 @@ def quotes_supported_by_context(quotes, context_text: str) -> bool:
 
 
 def normalize_text(text: str) -> str:
-    return re.sub(r"\s+", "", text)
+    return re.sub(r"\s+", "", text.translate(PUNCTUATION_TRANSLATION))
 
 
 def _normalize_choice(value: str, allowed: set[str], default: str) -> str:

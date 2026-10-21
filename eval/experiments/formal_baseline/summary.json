@@ -1,0 +1,383 @@
+{
+  "scope": "冻结主QueryPlan条件下的正式库HNSW检索回放；子查询按正式processed分析；不包含重新生成查询或答案",
+  "summaries": {
+    "哈利波特": {
+      "questions": 25,
+      "valid": 25,
+      "stages": {
+        "merged_candidates": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "pre_rerank": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "rerank_input": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "post_rerank": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "post_filter": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "post_priority": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "selected_top_k": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        },
+        "final_output": {
+          "n": 25,
+          "any": 25,
+          "full": 24
+        }
+      },
+      "expanded": {
+        "n": 25,
+        "any": 25,
+        "full": 25
+      },
+      "body_budgets": {
+        "4000": {
+          "n": 25,
+          "any": 24,
+          "full": 23
+        },
+        "8000": {
+          "n": 25,
+          "any": 25,
+          "full": 25
+        }
+      }
+    },
+    "美国众神": {
+      "questions": 24,
+      "valid": 15,
+      "stages": {
+        "merged_candidates": {
+          "n": 24,
+          "any": 24,
+          "full": 23
+        },
+        "pre_rerank": {
+          "n": 24,
+          "any": 24,
+          "full": 23
+        },
+        "rerank_input": {
+          "n": 24,
+          "any": 24,
+          "full": 23
+        },
+        "post_rerank": {
+          "n": 15,
+          "any": 15,
+          "full": 14
+        },
+        "post_filter": {
+          "n": 15,
+          "any": 15,
+          "full": 14
+        },
+        "post_priority": {
+          "n": 15,
+          "any": 15,
+          "full": 14
+        },
+        "selected_top_k": {
+          "n": 15,
+          "any": 15,
+          "full": 13
+        },
+        "final_output": {
+          "n": 15,
+          "any": 15,
+          "full": 13
+        }
+      },
+      "expanded": {
+        "n": 15,
+        "any": 15,
+        "full": 15
+      },
+      "body_budgets": {
+        "4000": {
+          "n": 15,
+          "any": 15,
+          "full": 13
+        },
+        "8000": {
+          "n": 15,
+          "any": 15,
+          "full": 15
+        }
+      }
+    },
+    "全部": {
+      "questions": 49,
+      "valid": 40,
+      "stages": {
+        "merged_candidates": {
+          "n": 49,
+          "any": 49,
+          "full": 47
+        },
+        "pre_rerank": {
+          "n": 49,
+          "any": 49,
+          "full": 47
+        },
+        "rerank_input": {
+          "n": 49,
+          "any": 49,
+          "full": 47
+        },
+        "post_rerank": {
+          "n": 40,
+          "any": 40,
+          "full": 38
+        },
+        "post_filter": {
+          "n": 40,
+          "any": 40,
+          "full": 38
+        },
+        "post_priority": {
+          "n": 40,
+          "any": 40,
+          "full": 38
+        },
+        "selected_top_k": {
+          "n": 40,
+          "any": 40,
+          "full": 37
+        },
+        "final_output": {
+          "n": 40,
+          "any": 40,
+          "full": 37
+        }
+      },
+      "expanded": {
+        "n": 40,
+        "any": 40,
+        "full": 40
+      },
+      "body_budgets": {
+        "4000": {
+          "n": 40,
+          "any": 39,
+          "full": 36
+        },
+        "8000": {
+          "n": 40,
+          "any": 40,
+          "full": 40
+        }
+      }
+    }
+  },
+  "answerable_only": {
+    "questions": 45,
+    "valid": 37,
+    "stages": {
+      "merged_candidates": {
+        "n": 45,
+        "any": 45,
+        "full": 43
+      },
+      "pre_rerank": {
+        "n": 45,
+        "any": 45,
+        "full": 43
+      },
+      "rerank_input": {
+        "n": 45,
+        "any": 45,
+        "full": 43
+      },
+      "post_rerank": {
+        "n": 37,
+        "any": 37,
+        "full": 35
+      },
+      "post_filter": {
+        "n": 37,
+        "any": 37,
+        "full": 35
+      },
+      "post_priority": {
+        "n": 37,
+        "any": 37,
+        "full": 35
+      },
+      "selected_top_k": {
+        "n": 37,
+        "any": 37,
+        "full": 35
+      },
+      "final_output": {
+        "n": 37,
+        "any": 37,
+        "full": 35
+      }
+    },
+    "expanded": {
+      "n": 37,
+      "any": 37,
+      "full": 37
+    },
+    "body_budgets": {
+      "4000": {
+        "n": 37,
+        "any": 36,
+        "full": 33
+      },
+      "8000": {
+        "n": 37,
+        "any": 37,
+        "full": 37
+      }
+    }
+  },
+  "annotations": {
+    "questions": 49,
+    "answerability": {
+      "answerable": 45,
+      "ambiguous": 3,
+      "partial": 1
+    },
+    "evidence_sets": 61,
+    "quotes": 67,
+    "flagged_questions": [
+      "hp-03",
+      "hp-23",
+      "ag-05",
+      "ag-07"
+    ]
+  },
+  "failures": [
+    {
+      "id": "ag-01",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-02",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-04",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-05",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果",
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-13",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-19",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-20",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-21",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果",
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    },
+    {
+      "id": "ag-24",
+      "corpus": "美国众神",
+      "routes": [
+        "rerank缺少有效缓存；该路停在重排输入，不生成降级的最终结果"
+      ]
+    }
+  ],
+  "evidence_deficits": {
+    "merged_candidates": [
+      "hp-07",
+      "ag-06"
+    ],
+    "pre_rerank": [
+      "hp-07",
+      "ag-06"
+    ],
+    "rerank_input": [
+      "hp-07",
+      "ag-06"
+    ],
+    "post_rerank": [
+      "hp-07",
+      "ag-06"
+    ],
+    "post_filter": [
+      "hp-07",
+      "ag-06"
+    ],
+    "post_priority": [
+      "hp-07",
+      "ag-06"
+    ],
+    "selected_top_k": [
+      "hp-07",
+      "ag-06",
+      "ag-07"
+    ],
+    "final_output": [
+      "hp-07",
+      "ag-06",
+      "ag-07"
+    ]
+  },
+  "missing_embedding_texts": 0,
+  "missing_rerank_pairs": 243,
+  "missing_rerank_document_chars": 187656,
+  "missing_rerank_pair_input_chars": 200481,
+  "new_api_calls": 0,
+  "reproducible_records": true,
+  "production_and_snapshot_unchanged": true
+}

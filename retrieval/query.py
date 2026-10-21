@@ -192,16 +192,8 @@ def analyze_query(
         relation_intents = tuple(sorted(set(relation_intents) | set(enriched.relation_intents)))
         query_modes = tuple(_merge_terms(list(query_modes), enriched.query_modes, limit=8))
         if enriched.should_decompose and len(enriched.sub_questions) > 1:
-            should_decompose = True
-            sub_questions = [
-                QuerySubQuestion(
-                    label=str(item.get("label", "")).strip() or str(item.get("question", ""))[:16],
-                    question=str(item.get("question", "")).strip(),
-                    expected_target=str(item.get("expected_target", "")).strip(),
-                )
-                for item in enriched.sub_questions
-                if str(item.get("question", "")).strip()
-            ]
+            sub_questions = _safe_sub_questions(query, enriched.sub_questions)
+            should_decompose = bool(sub_questions)
 
     if "chapter_locator" in set(query_modes):
         if locator_scene_hint:
@@ -258,6 +250,17 @@ def analyze_query(
         should_decompose=should_decompose,
         sub_questions=sub_questions,
     )
+
+
+def _safe_sub_questions(query: str, items: list[dict[str, str]]) -> list[QuerySubQuestion]:
+    # 子问题只能摘取原题问句；改名、新增事项或含未解析指代时保留完整问题。
+    original = re.sub(r"\s+", "", query)
+    parts = [str(item.get("question", "")).strip() for item in items]
+    clauses = [re.sub(r"\s+", "", part).strip("？?。；;，,") for part in parts]
+    if len(parts) < 2 or not all(clause and clause in original and
+                                not any(ref in clause for ref in ("他", "她", "它", "这", "那")) for clause in clauses):
+        return []
+    return [QuerySubQuestion(label=part[:16], question=part) for part in parts]
 
 
 def extract_keywords(

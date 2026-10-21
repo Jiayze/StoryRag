@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import re
 
+from pydantic import ValidationError
+
 from core import get_logger
 from .schemas import ServiceResponse
 from .validation import enforce_grounding
-from .client import DEEPSEEK_MODEL, normalize_deepseek_model
+from .client import deepseek_model, normalize_deepseek_model
 
 
 logger = get_logger(__name__)
@@ -20,7 +22,7 @@ def get_validated_response(
     allow_open_ended: bool = False,
     model: str | None = None,
 ) -> ServiceResponse:
-    active_model = normalize_deepseek_model(model or DEEPSEEK_MODEL)
+    active_model = normalize_deepseek_model(model or deepseek_model())
     for attempt in range(retries + 1):
         try:
             logger.info(f"DeepSeek answer generation started with model={active_model} (attempt {attempt + 1}/{retries + 1}).")
@@ -42,6 +44,14 @@ def get_validated_response(
                 api_messages,
                 allow_open_ended=allow_open_ended,
             )
+            if attempt < retries and validated_data.is_blocked and validated_data.reason == "模型提供的证据片段无法在检索上下文中直接校验。":
+                # 引用校验失败也使用已有的有限重试；仍须通过同一逐字校验。
+                api_messages = [*api_messages, {"role": "assistant", "content": raw_content},
+                                {"role": "user", "content": (
+                    "上一份回复的 evidence_quotes 未能在原文连续匹配。请核对原题和原文，重新返回合法 JSON；"
+                    "每条引用必须复制连续原文，保留说话者插入语，分开的原句用多条引用，不要删词拼接。"
+                )}]
+                continue
             logger.info("DeepSeek answer generation completed.")
 
             phone_pattern = re.compile(r"(1[3-9]\d)\d{4}(\d{4})")
@@ -50,6 +60,12 @@ def get_validated_response(
             return validated_data
         except Exception as exc:
             logger.debug(f"Validation failed on attempt {attempt + 1}: {exc}")
+            if attempt < retries and isinstance(exc, (json.JSONDecodeError, ValidationError)):
+                # 保持原题与原文不变，已有的一次重试明确要求修正结构和引号转义。
+                api_messages = [*api_messages, {"role": "user", "content": (
+                    "上一份回复未通过 JSON 结构校验。请基于同一原题和原文重新返回完整、合法的 JSON；"
+                    "字符串中的英文双引号必须转义。evidence_quotes 只复制连续原文，不删词或拼接句子。"
+                )}]
             if attempt == retries:
                 return ServiceResponse(
                     is_related=False,

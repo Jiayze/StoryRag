@@ -1,0 +1,90 @@
+{
+  "pipeline_version": "heavy-preprocess-v7-ds",
+  "generated_at": "2026-06-20T01:22:30.352473+00:00",
+  "document_count": 8,
+  "chapter_count": 134,
+  "chunk_count": 2275,
+  "relation_count": 1701,
+  "documents": [
+    {
+      "doc_id": "doc_85b1ab85be40a7cd22e6dee2",
+      "doc_name": "败犬女主太多啦! (1).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (1).txt",
+      "raw_sha1": "99bf9937020d809d2de59f02267f97f151145c8b",
+      "normalized_sha1": "ae75b39162d15645871f4b061ecaa9787a86b83e",
+      "chapter_count": 17,
+      "chunk_count": 268
+    },
+    {
+      "doc_id": "doc_f37fb52d024364366b2a003f",
+      "doc_name": "败犬女主太多啦! (2).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (2).txt",
+      "raw_sha1": "e1e9e30ef4ca242a4055f7c3d782c81398ef12d1",
+      "normalized_sha1": "440ff1862ff79049a123b01b6ba3ac6046eec7aa",
+      "chapter_count": 17,
+      "chunk_count": 239
+    },
+    {
+      "doc_id": "doc_5f79d313a84f3763be26884b",
+      "doc_name": "败犬女主太多啦! (3).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (3).txt",
+      "raw_sha1": "c98d1d6e276781fc5bd24bc366c14627c0cea0de",
+      "normalized_sha1": "808bf2f1418820544732ba2e0fd830b6d089ddb2",
+      "chapter_count": 19,
+      "chunk_count": 280
+    },
+    {
+      "doc_id": "doc_03af7bd9361a25b190803056",
+      "doc_name": "败犬女主太多啦! (4).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (4).txt",
+      "raw_sha1": "cd8742c35a6bf55aed733c5b9c40241f91781322",
+      "normalized_sha1": "34ee95808f7772745f228f7abcb25ea87cde4e2e",
+      "chapter_count": 17,
+      "chunk_count": 271
+    },
+    {
+      "doc_id": "doc_4cabae2638c676ad9214106f",
+      "doc_name": "败犬女主太多啦! (5).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (5).txt",
+      "raw_sha1": "e300d4d1eecdc0885cac8e11548eee801e09f2bc",
+      "normalized_sha1": "94d8926d373e030ec73059f6dd1a2bb691b5081d",
+      "chapter_count": 18,
+      "chunk_count": 256
+    },
+    {
+      "doc_id": "doc_a58016e7d1e9f0fc6dcb2b10",
+      "doc_name": "败犬女主太多啦! (6).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (6).txt",
+      "raw_sha1": "7c7f44a4d584cec45fb4f0d8eeb46bada637ab9f",
+      "normalized_sha1": "7411ea689db7c6dd49c322fccb59dd814ee7bc53",
+      "chapter_count": 17,
+      "chunk_count": 272
+    },
+    {
+      "doc_id": "doc_20342c808daa3514122a274f",
+      "doc_name": "败犬女主太多啦! (7).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (7).txt",
+      "raw_sha1": "ccb98ed35e005cc2f2d7251c6fe9ea9363020ef8",
+      "normalized_sha1": "a6f6f4554741b82eb8348b12af332fdc7248f49d",
+      "chapter_count": 18,
+      "chunk_count": 460
+    },
+    {
+      "doc_id": "doc_e5b2c385407342dccfa3af84",
+      "doc_name": "败犬女主太多啦! (8).txt",
+      "corpus_name": "败犬女主太多啦!",
+      "relative_path": "败犬女主太多啦!/败犬女主太多啦! (8).txt",
+      "raw_sha1": "67157f2e30ea4ce79f39e4b5cac3470dcceee3de",
+      "normalized_sha1": "21306ace6cbbd79e97ecda253cad4be26273f95c",
+      "chapter_count": 11,
+      "chunk_count": 229
+    }
+  ]
+}

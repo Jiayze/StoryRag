@@ -1,0 +1,10 @@
+{
+  "model": "gemini-3.1-pro-high",
+  "synthetic_only": true,
+  "items": 12,
+  "prompt_chars": 5209,
+  "prompt_sha256": "c03ead92ed3727d9198a3dd7531594fc5c32eadea98f1e3ef990730d55eaf9a1",
+  "maximum_calls": 1,
+  "timeout_seconds": 180,
+  "tools_allowed": false
+}
