@@ -79,7 +79,7 @@ def _patch_dependencies(monkeypatch, calls: CallRecorder, plan: QueryPlan) -> No
         calls.retrieval_kwargs.append(kwargs)
         return _retrieval_result(query, plan=kwargs.get("query_plan"))
 
-    def fake_get_validated_response(_client, _messages, *, allow_open_ended=False, model=None):
+    def fake_get_validated_response(_client, _messages, *, allow_open_ended=False, model=None, cancel_event=None):
         calls.events.append("answer")
         calls.answer_models.append(model)
         return _service_response()

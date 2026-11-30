@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from threading import Event
 from typing import Any
 
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from llm import build_answer_messages, get_validated_response, normalize_deepseek_model
 from llm.client import deepseek_model
 from retrieval import QueryPlan, QuerySubQuestion, RetrievalResult, analyze_query, retrieve_context
@@ -36,7 +37,9 @@ def answer_with_decomposition(
     selected_contexts: list[dict[str, Any] | object] | None = None,
     model: str | None = None,
     top_k: int | None = None,
+    cancel_event: Event | None = None,
 ):
+    raise_if_cancelled(cancel_event)
     active_model = normalize_deepseek_model(model or deepseek_model())
     logger.info(f"Decomposition QA started for question: {question[:120]}")
     scope_corpora = _scope_corpus_names(search_scope) or (corpus_names or [])
@@ -45,7 +48,9 @@ def answer_with_decomposition(
         question,
         model=active_model,
         corpus_names=scope_corpora,
+        cancel_event=cancel_event,
     )
+    raise_if_cancelled(cancel_event)
     if not query_plan.should_decompose or len(query_plan.sub_questions) <= 1:
         logger.info("Unified query plan selected single retrieval.")
         return _answer_single_query(
@@ -60,6 +65,7 @@ def answer_with_decomposition(
             alias_hints=alias_hints,
             query_plan=query_plan,
             top_k=top_k,
+            cancel_event=cancel_event,
         )
 
     plan = DecompositionPlan(
@@ -77,6 +83,7 @@ def answer_with_decomposition(
 
     # The final answer call is intentionally held until every local retrieval is complete.
     for sub_question in plan.sub_questions:
+        raise_if_cancelled(cancel_event)
         logger.info(f"Retrieving sub-question: {sub_question.question[:120]}")
         route_top_k = min(top_k or 4, 4)
         retrieval_result = retrieve_context(
@@ -87,6 +94,7 @@ def answer_with_decomposition(
             top_k=route_top_k,
             model=active_model,
             use_llm_enrichment=False,
+            cancel_event=cancel_event,
         )
         sub_results.append((sub_question, retrieval_result))
         evidence_texts.extend(ranked_evidence_text(chunk) for chunk in retrieval_result.chunks)
@@ -115,7 +123,7 @@ def answer_with_decomposition(
         question_history=question_history,
         alias_hints=alias_hints,
     )
-    validated_res = get_validated_response(client, api_messages, model=active_model)
+    validated_res = get_validated_response(client, api_messages, model=active_model, cancel_event=cancel_event)
     if merged_retrieval_result.chunks and validated_res.is_blocked:
         validated_res.is_related = True
     logger.info("Decomposition QA finished.")
@@ -135,6 +143,7 @@ def _answer_single_query(
     alias_hints: list[dict[str, str]],
     query_plan: QueryPlan,
     top_k: int | None,
+    cancel_event: Event | None,
 ):
     logger.info("Single-query retrieval started.")
     retrieval_result = retrieve_context(
@@ -145,7 +154,9 @@ def _answer_single_query(
         model=active_model,
         query_plan=query_plan,
         top_k=top_k,
+        cancel_event=cancel_event,
     )
+    raise_if_cancelled(cancel_event)
     logger.info(f"Single-query retrieval completed with {len(retrieval_result.chunks)} ranked chunks.")
     pinned = normalize_selected_contexts(selected_contexts)
     api_messages = build_answer_messages(
@@ -165,6 +176,7 @@ def _answer_single_query(
         api_messages,
         allow_open_ended=allow_open_ended,
         model=active_model,
+        cancel_event=cancel_event,
     )
     if retrieval_result.chunks and validated_res.is_blocked:
         validated_res.is_related = True

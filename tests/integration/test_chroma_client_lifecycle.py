@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import shutil
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -23,9 +24,10 @@ from langchain_core.documents import Document
 import app_services
 import retrieval.config as retrieval_config
 from core import OperationCancelled
-from knowledge_base import service
+from knowledge_base import ingest_service, service, workspace_service
 from knowledge_base.service import _remove_directory_with_retry
 from preprocessing.storage import load_corpus_result, save_aliases
+from qa import decomposition, service as qa_service
 from retrieval import vectorstore
 from storage import vector_repo
 
@@ -71,7 +73,7 @@ def test_full_and_incremental_build_keep_the_same_role_index_and_storage(tmp_pat
     second.write_text("第二章 回声\n藤原千花说：我回来了。", encoding="utf-8")
     save_aliases({corpus_name: [{"alias": "老林", "canonical": "林黛玉"}]}, processed)
 
-    for module in (service, app_services):
+    for module in (service, ingest_service):
         monkeypatch.setattr(module, "DOC_DIR", docs)
         monkeypatch.setattr(module, "PROCESSED_DIR", processed)
     for module in (service, vectorstore):
@@ -136,7 +138,7 @@ def test_gui_snapshot_vector_count_releases_the_database(tmp_path, monkeypatch) 
     chroma_dir = tmp_path / "chroma_db"
     _build_index(chroma_dir)
 
-    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(chroma_dir))
+    monkeypatch.setattr(workspace_service, "CHROMA_DB_DIR", str(chroma_dir))
     monkeypatch.delenv("SILICONFLOW_API_KEY", raising=False)
 
     assert app_services.count_indexed_vectors() == 1
@@ -149,7 +151,7 @@ def test_load_workspace_snapshot_does_not_lock_the_database(tmp_path, monkeypatc
     chroma_dir = tmp_path / "chroma_db"
     _build_index(chroma_dir)
 
-    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(chroma_dir))
+    monkeypatch.setattr(workspace_service, "CHROMA_DB_DIR", str(chroma_dir))
 
     snapshot = app_services.load_workspace_snapshot()
     assert snapshot["vector_chunk_count"] == 1
@@ -163,12 +165,12 @@ def test_ask_path_releases_the_client_it_opened(tmp_path, monkeypatch) -> None:
     _build_index(chroma_dir)
 
     monkeypatch.setattr(
-        app_services,
+        qa_service,
         "safe_load_vector_db",
-        lambda: (vectorstore.load_vector_db(str(chroma_dir)), 1),
+        lambda **kwargs: (vectorstore.load_vector_db(str(chroma_dir), **kwargs), 1),
     )
-    monkeypatch.setattr(app_services, "answer_with_evidence", lambda **_kwargs: ("r", "v"))
-    monkeypatch.setattr(app_services, "build_followup_payload_options", lambda _r: {})
+    monkeypatch.setattr(qa_service, "answer_with_evidence", lambda **_kwargs: ("r", "v"))
+    monkeypatch.setattr(qa_service, "build_followup_payload_options", lambda _r: {})
     monkeypatch.setattr(vectorstore, "get_embedding_model", lambda **_kwargs: _DummyEmbeddings())
 
     app_services.ask_story_question(question="谁登场了?", client=object())
@@ -179,13 +181,32 @@ def test_ask_path_releases_the_client_it_opened(tmp_path, monkeypatch) -> None:
 def test_ask_path_keeps_a_caller_supplied_client_open(monkeypatch) -> None:
     """调用方传进来的向量库不归我们管,不能被关掉。"""
     closed: list[object] = []
-    monkeypatch.setattr(app_services, "close_vector_db", closed.append)
-    monkeypatch.setattr(app_services, "answer_with_evidence", lambda **_kwargs: ("r", "v"))
-    monkeypatch.setattr(app_services, "build_followup_payload_options", lambda _r: {})
+    monkeypatch.setattr(qa_service, "close_vector_db", closed.append)
+    monkeypatch.setattr(qa_service, "answer_with_evidence", lambda **_kwargs: ("r", "v"))
+    monkeypatch.setattr(qa_service, "build_followup_payload_options", lambda _r: {})
 
     app_services.ask_story_question(question="谁登场了?", client=object(), vector_db=object())
 
     assert closed == []
+
+
+def test_ask_cancelled_during_query_analysis_closes_owned_client(tmp_path, monkeypatch) -> None:
+    chroma_dir = tmp_path / "chroma_db"
+    _build_index(chroma_dir)
+    cancel_event = Event()
+
+    def cancel_analysis(_question, *, cancel_event, **_kwargs):
+        cancel_event.set()
+
+    monkeypatch.setattr(qa_service, "load_vector_db", lambda **kw: vectorstore.load_vector_db(str(chroma_dir), **kw))
+    monkeypatch.setattr(vectorstore, "get_embedding_model", lambda **_kwargs: _DummyEmbeddings())
+    monkeypatch.setattr(decomposition, "analyze_query", cancel_analysis)
+    monkeypatch.setattr(decomposition, "retrieve_context", lambda *_a, **_kw: pytest.fail("retrieval after cancellation"))
+
+    with pytest.raises(OperationCancelled):
+        app_services.ask_story_question(question="谁登场了？", client=object(), cancel_event=cancel_event)
+
+    _assert_removable(chroma_dir)
 
 
 def test_close_vector_db_uses_the_official_close() -> None:

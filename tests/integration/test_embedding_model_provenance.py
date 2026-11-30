@@ -26,6 +26,7 @@ from langchain_core.documents import Document
 
 import app_services
 import retrieval.config as retrieval_config
+from knowledge_base import package_service, workspace_service
 from retrieval import vectorstore
 
 COLLECTION = retrieval_config.CHROMA_COLLECTION_NAME
@@ -67,7 +68,8 @@ def built_db(tmp_path, monkeypatch):
     chroma_dir = tmp_path / "chroma_db"
     _build_index(chroma_dir)
     monkeypatch.setattr(vectorstore, "CHROMA_DB_DIR", str(chroma_dir))
-    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(chroma_dir))
+    for module in (package_service, workspace_service):
+        monkeypatch.setattr(module, "CHROMA_DB_DIR", str(chroma_dir))
     return chroma_dir
 
 
@@ -150,23 +152,23 @@ def test_notice_is_silent_when_model_matches_or_index_empty(built_db, tmp_path, 
 
 def test_export_manifest_stamps_the_built_model_not_the_label(built_db, tmp_path, monkeypatch) -> None:
     _save_new_embedding_model(tmp_path, monkeypatch, NEW_LABEL)
-    monkeypatch.setattr(app_services, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
+    monkeypatch.setattr(package_service, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
     monkeypatch.setattr(
-        app_services,
+        package_service,
         "_selected_corpora_for_package",
         lambda _names: [
             {"corpus_name": "测试库", "document_count": 1, "chunk_count": 2, "relation_count": 0}
         ],
     )
-    monkeypatch.setattr(app_services, "load_vector_db", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(app_services, "close_vector_db", lambda _db: None)
+    monkeypatch.setattr(package_service, "load_vector_db", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(package_service, "close_vector_db", lambda _db: None)
     monkeypatch.setattr(
-        app_services, "_validate_vector_counts", lambda _db, _corpora, **_kwargs: {"测试库": 2}
+        package_service, "_validate_vector_counts", lambda _db, _corpora, **_kwargs: {"测试库": 2}
     )
-    monkeypatch.setattr(app_services, "_write_selected_docs_to_zip", lambda _archive, _corpora: None)
-    monkeypatch.setattr(app_services, "_write_selected_processed_to_zip", lambda _archive, _corpora: None)
-    monkeypatch.setattr(app_services, "_write_directory_to_zip", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(app_services, "PROCESSED_DIR", tmp_path / "processed")
+    monkeypatch.setattr(package_service, "_write_selected_docs_to_zip", lambda _archive, _corpora: None)
+    monkeypatch.setattr(package_service, "_write_selected_processed_to_zip", lambda _archive, _corpora: None)
+    monkeypatch.setattr(package_service, "_write_directory_to_zip", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(package_service, "PROCESSED_DIR", tmp_path / "processed")
 
     target = tmp_path / "package.zip"
     app_services.export_knowledge_package(str(target), ["测试库"])
@@ -240,7 +242,8 @@ def test_clearing_a_previously_saved_model_still_warns_after_clearing(tmp_path, 
     chroma_dir = tmp_path / "chroma_db"
     _build_index(chroma_dir, model=NEW_LABEL)
     monkeypatch.setattr(vectorstore, "CHROMA_DB_DIR", str(chroma_dir))
-    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(chroma_dir))
+    for module in (package_service, workspace_service):
+        monkeypatch.setattr(module, "CHROMA_DB_DIR", str(chroma_dir))
 
     _save_new_embedding_model(tmp_path, monkeypatch, NEW_LABEL)
     assert app_services.configured_embedding_model() == NEW_LABEL

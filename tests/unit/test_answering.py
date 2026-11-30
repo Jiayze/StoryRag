@@ -1,8 +1,12 @@
 """结构化失败只进行有限纠错，不修补或放行无效 JSON。"""
 
 import json
+from threading import Event
 from types import SimpleNamespace
 
+import pytest
+
+from core import OperationCancelled
 from llm.answering import get_validated_response
 from llm.prompts import build_answer_messages
 
@@ -51,6 +55,22 @@ def test_invalid_json_without_retry_stays_blocked():
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     response = get_validated_response(client, build_answer_messages(context_text="原文。", question="问题？"), retries=0)
     assert response.is_blocked
+    assert len(calls) == 1
+
+
+def test_answer_cancellation_during_a_model_call_skips_retry():
+    cancel_event = Event()
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        cancel_event.set()
+        raise RuntimeError("request failed after cancellation")
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(OperationCancelled):
+        get_validated_response(client, [], cancel_event=cancel_event)
+
     assert len(calls) == 1
 
 

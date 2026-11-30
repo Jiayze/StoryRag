@@ -12,11 +12,13 @@ cross-encoder 重排:不联网、不打开真实 ``chroma_db``、不依赖本机
 
 from __future__ import annotations
 
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 from langchain_core.documents import Document
 
+from core import OperationCancelled
 from retrieval import ranking
 from retrieval.models import QueryPlan
 
@@ -83,6 +85,35 @@ def _doc(chunk_id: str, text: str, **metadata) -> Document:
         page_content=text,
         metadata={"chunk_id": chunk_id, "source": "book.txt", "corpus_name": "book", **metadata},
     )
+
+
+@pytest.mark.parametrize("stage", ["search", "rerank"])
+def test_retrieval_stops_on_cancellation(stage, offline_retrieval, monkeypatch):
+    cancel_event = Event()
+    candidate = _doc("a", TEXT_ALPHA)
+
+    def search(**_kwargs):
+        if stage == "search":
+            cancel_event.set()
+        return [(candidate, 0.1)]
+
+    def rerank(_query, _documents, *, cancel_event, **_kwargs):
+        assert stage == "rerank"
+        cancel_event.set()
+        return [0.5]
+
+    offline_retrieval.install_search(search)
+    monkeypatch.setattr(ranking, "rerank_documents", rerank)
+    with pytest.raises(OperationCancelled):
+        ranking.retrieve_context(
+            _FakeDB(),
+            "温水后来去了哪里",
+            query_plan=_query_plan(),
+            rerank_enabled=True,
+            rerank_weight=0.3,
+            expand_neighbors=False,
+            cancel_event=cancel_event,
+        )
 
 
 def _routes(*, dense=(), keyword=(), volume=()):
