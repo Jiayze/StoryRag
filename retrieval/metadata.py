@@ -52,10 +52,11 @@ def coerce_string_list(value: object) -> list[str]:
 
 
 def restore_runtime_metadata(metadata: dict) -> dict:
+    restored = metadata.copy()
     for key in LIST_LIKE_METADATA_KEYS:
         if key in metadata:
-            metadata[key] = coerce_string_list(metadata.get(key))
-    return metadata
+            restored[key] = coerce_string_list(metadata[key])
+    return restored
 
 
 def _dedupe_strings(values: Iterable[object]) -> list[str]:

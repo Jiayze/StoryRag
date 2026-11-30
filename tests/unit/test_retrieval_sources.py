@@ -69,6 +69,46 @@ def test_target_volume_filter_only_contains_explicit_target() -> None:
     }
 
 
+@pytest.mark.parametrize(("fetch_k", "expected_limit"), [(40, 120), (56, 168)])
+def test_exact_recall_is_bounded_and_does_not_change_input_metadata(monkeypatch, fetch_k, expected_limit) -> None:
+    calls = []
+    raw_metadata = {"chunk_id": "shared", "persons": "温水 | 珊莎"}
+    document = Document(page_content="温水和珊莎一起出现。", metadata=raw_metadata)
+
+    class Database:
+        class Collection:
+            def count(self):
+                return 1000
+
+            def get(self, **kwargs):
+                calls.append(kwargs)
+                return {"ids": [], "documents": [], "metadatas": []}
+
+        _collection = Collection()
+
+    plan = _query_plan(keywords=["温水", "珊莎"])
+    plan.persons = ["温水", "珊莎"]
+    monkeypatch.setattr(ranking, "embed_query_once", lambda *_: [0.1])
+    monkeypatch.setattr(ranking, "load_relation_index", lambda *_: {})
+    monkeypatch.setattr(ranking, "similarity_search_with_score_by_embedding", lambda *_, **_kw: [(document, 0.1)])
+
+    result = ranking.retrieve_context(
+        Database(), plan.original_query, query_plan=plan, corpus_names=["book"], fetch_k=fetch_k,
+        expand_neighbors=False, exact_keyword_first=True, min_hybrid_score=0.0,
+    )
+
+    assert calls == [{
+        "where": {"corpus_name": "book"},
+        "where_document": {"$and": [{"$contains": "温水"}, {"$contains": "珊莎"}]},
+        "include": ["documents", "metadatas"],
+        "limit": expected_limit,
+    }]
+    assert document.metadata == raw_metadata
+    assert result.chunks[0].document.metadata["persons"] == ["温水", "珊莎"]
+    assert result.chunks[0].document.metadata["retrieval_sources"] == ["dense", "keyword", "keyword_combo"]
+    assert result.chunks[0].document.metadata["hit_keywords"] == ["温水", "珊莎"]
+
+
 @pytest.mark.parametrize("fetch_k", [40, 56])
 def test_retrieval_keeps_global_search_and_adds_target_volume_source(monkeypatch, fetch_k) -> None:
     score_calls: list[dict] = []
