@@ -1,9 +1,9 @@
 from .service import (
     DOC_DIR,
     artifact_to_document,
+    build_corpus_vector_db,
     build_vector_db_from_files,
     delete_corpus_volumes,
-    build_corpus_vector_db,
     ensure_corpus_dir,
     ensure_doc_dir,
     get_all_txt_files,

@@ -7,6 +7,10 @@ from .models import RankedChunk
 from .utils import format_distance
 
 
+def ranked_evidence_text(item: RankedChunk) -> str:
+    return str(item.document.metadata.get("expanded_context_text") or item.document.page_content).strip()
+
+
 def format_context(chunks: list[RankedChunk]) -> str:
     parts = []
     for idx, item in enumerate(chunks, start=1):
@@ -32,7 +36,7 @@ def format_context(chunks: list[RankedChunk]) -> str:
         block_lines = [header, f"[Context Role] {context_role}"]
         if expansion_reason:
             block_lines.append(f"[Expansion Reason] {expansion_reason}")
-        block_lines.append(str(metadata.get("expanded_context_text") or doc.page_content).strip())
+        block_lines.append(ranked_evidence_text(item))
         parts.append("\n".join(block_lines))
     return "\n\n".join(parts)
 

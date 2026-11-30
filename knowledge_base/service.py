@@ -1,21 +1,21 @@
 from __future__ import annotations
 
-import json
+import copy
 import os
 import shutil
-import time
-import copy
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
-from typing import Any, Callable
+from typing import Any
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
-from env_loader import load_project_env
 from core import get_logger, raise_if_cancelled
 from core.config import DOC_DIR
+from core.text import sha1_hex as _sha1_hex, stable_id
 from preprocessing import (
     ChunkArtifact,
     PreprocessingResult,
@@ -26,8 +26,13 @@ from preprocessing import (
     persist_preprocessing_result,
     preprocess_files,
 )
-from preprocessing.storage import PROCESSED_DIR
-from preprocessing.storage import corpus_processed_dir, load_aliases, save_aliases, volume_records_from_documents
+from preprocessing.storage import (
+    PROCESSED_DIR,
+    corpus_processed_dir,
+    load_aliases,
+    save_aliases,
+    volume_records_from_documents,
+)
 from retrieval import (
     CHROMA_COLLECTION_NAME,
     CHROMA_DB_DIR,
@@ -38,10 +43,7 @@ from retrieval import (
 )
 from retrieval.config import embedding_collection_metadata, embedding_mode
 from retrieval.vectorstore import validate_embedding_configuration
-
-
-load_project_env()
-
+from storage.vector_repo import ChromaRepository
 
 logger = get_logger(__name__)
 
@@ -715,7 +717,7 @@ def _apply_role_volume_order(result: PreprocessingResult, volumes: list[dict]) -
 
 
 def _snapshot_corpus_vectors(vector_db, corpus_name: str) -> dict[str, list]:
-    payload = vector_db._collection.get(
+    payload = ChromaRepository(vector_db).get(
         where={"corpus_name": corpus_name},
         include=["documents", "metadatas", "embeddings"],
     )
@@ -738,19 +740,19 @@ def _update_vector_metadata_from_result(vector_db, result: PreprocessingResult, 
     ids = list(metadata_by_id)
     for start in range(0, len(ids), batch_size):
         batch_ids = ids[start : start + batch_size]
-        vector_db._collection.update(
+        ChromaRepository(vector_db).update(
             ids=batch_ids,
             metadatas=[metadata_by_id[chunk_id] for chunk_id in batch_ids],
         )
 
 
 def _restore_corpus_vectors(vector_db, corpus_name: str, payload: dict[str, list]) -> None:
-    existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+    existing = ChromaRepository(vector_db).get(where={"corpus_name": corpus_name}, include=[])
     ids = list(existing.get("ids", []) if isinstance(existing, dict) else [])
     if ids:
         vector_db.delete(ids=ids)
     if payload["ids"]:
-        vector_db._collection.upsert(
+        ChromaRepository(vector_db).upsert(
             ids=payload["ids"],
             documents=payload["documents"],
             metadatas=payload["metadatas"],
@@ -898,9 +900,9 @@ def _make_role_index_chunk(
         ]
         if part
     )
-    doc_id = _stable_id("doc", corpus_name, "synthetic-role-index")
-    chapter_id = _stable_id("chapter", doc_id, scope_label, "角色总表")
-    chunk_id = _stable_id("chunk", doc_id, chapter_id, "role_index", scope_label, _sha1_hex(text))
+    doc_id = stable_id("doc", corpus_name, "synthetic-role-index", separator="\x1f")
+    chapter_id = stable_id("chapter", doc_id, scope_label, "角色总表", separator="\x1f")
+    chunk_id = stable_id("chunk", doc_id, chapter_id, "role_index", scope_label, _sha1_hex(text), separator="\x1f")
     metadata: dict[str, Any] = {
         "persons": major[:12],
         "chapter_persons": major[:12],
@@ -962,19 +964,6 @@ def _role_index_doc_ids(result: PreprocessingResult) -> set[str]:
     return {chunk.doc_id for chunk in result.chunks if chunk.metadata.get("is_synthetic_role_index")}
 
 
-def _stable_id(prefix: str, *parts: str) -> str:
-    import hashlib
-
-    joined = "\x1f".join(str(part) for part in parts)
-    return f"{prefix}_{hashlib.sha1(joined.encode('utf-8')).hexdigest()[:24]}"
-
-
-def _sha1_hex(text: str) -> str:
-    import hashlib
-
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()
-
-
 def artifact_to_document(chunk) -> Document:
     chunk_id, metadata, text = chunk_to_payload(chunk)
     return Document(page_content=text, metadata=_sanitize_metadata_for_chroma(metadata), id=chunk_id)
@@ -1017,7 +1006,7 @@ def rebuild_vector_db(
     embeddings_model = embeddings_model or get_embedding_model(cancel_event=cancel_event)
     vector_db = _create_vector_db(documents, temp_path, embeddings_model, embeddings)
 
-    count = int(vector_db._collection.count())
+    count = int(ChromaRepository(vector_db).count())
     if count != len(documents):
         raise RuntimeError(
             f"Temporary Chroma collection count mismatch: expected {len(documents)}, got {count}."
@@ -1100,7 +1089,7 @@ def _delete_existing_corpus_documents(vector_db: Chroma, corpus_name: str) -> No
 
 def _existing_corpus_document_ids(vector_db: Chroma, corpus_name: str) -> list[str]:
     try:
-        existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+        existing = ChromaRepository(vector_db).get(where={"corpus_name": corpus_name}, include=[])
     except Exception:
         return []
     ids = existing.get("ids", []) if isinstance(existing, dict) else []
@@ -1131,11 +1120,11 @@ def _embed_documents_with_context(
 def _upsert_precomputed(vector_db: Chroma, documents: list[Document], embeddings: list[list[float]]) -> None:
     if len(embeddings) != len(documents):
         raise RuntimeError("late chunking 返回的向量数与 chunk 数不一致。")
-    batch_size = vector_db._client.get_max_batch_size()
+    batch_size = ChromaRepository(vector_db).max_batch_size
     for start in range(0, len(documents), batch_size):
-        raise_if_cancelled(getattr(vector_db._embedding_function, "cancel_event", None))
+        raise_if_cancelled(getattr(ChromaRepository(vector_db).embedding_function, "cancel_event", None))
         batch = documents[start : start + batch_size]
-        vector_db._collection.upsert(
+        ChromaRepository(vector_db).upsert(
             ids=[str(doc.id or doc.metadata.get("chunk_id")) for doc in batch],
             documents=[doc.page_content for doc in batch],
             metadatas=[doc.metadata for doc in batch],
@@ -1175,7 +1164,7 @@ def _add_documents(
 ) -> None:
     validate_embedding_configuration(vector_db)
     if embedding_mode() == "late_chunking":
-        embeddings = _embed_documents_with_context(vector_db._embedding_function, documents, preprocessing_result)
+        embeddings = _embed_documents_with_context(ChromaRepository(vector_db).embedding_function, documents, preprocessing_result)
         _upsert_precomputed(vector_db, documents, embeddings)
         return
     ids = [str(doc.id or doc.metadata.get("chunk_id")) for doc in documents]
@@ -1259,7 +1248,7 @@ def _rebuild_vector_db_in_place(
     embeddings_model = embeddings_model or get_embedding_model(cancel_event=cancel_event)
     vector_db = _create_vector_db(documents, persist_path, embeddings_model, embeddings)
 
-    count = int(vector_db._collection.count())
+    count = int(ChromaRepository(vector_db).count())
     if count != len(documents):
         _close_vector_db(vector_db)
         raise RuntimeError(
@@ -1297,7 +1286,7 @@ def main() -> None:
         logger.info(f"Generated {len(documents)} chunks.")
         logger.info(f"Processed artifacts directory: {PROCESSED_DIR}")
         logger.info(f"Chroma DB directory: {CHROMA_DB_DIR}")
-        logger.info(f"Collection count: {vector_db._collection.count()}")
+        logger.info(f"Collection count: {ChromaRepository(vector_db).count()}")
     finally:
         # CLI 一次性进程,但也不必把句柄留到退出(便于脚本化/被别处调用时不留副作用)
         _close_vector_db(vector_db)

@@ -108,7 +108,7 @@ MRR@10按与标注范围有交集的主块排名计算；完整覆盖要求所�
 
 建议采用的无密钥参数见selected_profile.env。本次不创建提交，不清理其他未提交修改。
 
-复现：在项目虚拟环境运行scripts/evaluate_lightweight_scheme.py，阶段依次为prepare、evaluate、fill-rerank、evaluate、decide、query、evaluate-query、fill-rerank、evaluate-query、answers；已有请求和完整向量缓存均复用，失败/未完成请求不自动重发。prepare仅在重新冻结输入时使用，不能用于重置服务调用预算。复核answer_audit.json后运行scripts/report_lightweight_scheme.py生成本报告。
+复现：在项目虚拟环境运行eval/runners/evaluate_lightweight_scheme.py，阶段依次为prepare、evaluate、fill-rerank、evaluate、decide、query、evaluate-query、fill-rerank、evaluate-query、answers；已有请求和完整向量缓存均复用，失败/未完成请求不自动重发。prepare仅在重新冻结输入时使用，不能用于重置服务调用预算。复核answer_audit.json后运行eval/runners/report_lightweight_scheme.py生成本报告。
 
 本轮新增8项单元测试，覆盖源文本定位、邻块与主块命中分离、实际重叠长度、多路重复证据预算、覆盖单调性、宏平均配对以及拒绝不完整实验。全套296项测试通过，Ruff检查通过；完整记录见tests_final.log和lint.log。报告生成还验证98份回答的上下文指纹均与最终检索结果一致。原始数据为prepared.json、retrieval.json、query_plans.json、query_results.json、answers.json、answer_audit.json、summary.json及各attempts.json。
 

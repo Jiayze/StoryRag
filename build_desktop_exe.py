@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
-
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
@@ -25,8 +23,6 @@ def main() -> int:
         "StoryRAGDesktop",
         "--collect-all",
         "PySide6",
-        "--add-data",
-        ".env;.",
         "run_desktop.py",
     ]
     result = subprocess.run(command, cwd=PROJECT_ROOT, env=env)

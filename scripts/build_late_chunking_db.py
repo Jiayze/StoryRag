@@ -100,10 +100,11 @@ def main() -> int:
     vector_db = None
     try:
         vector_db = rebuild_vector_db(documents, db_path=str(target), preprocessing_result=trial)
-        print(f"建库完成：{vector_db._collection.count()} 个向量", flush=True)
+        from storage.vector_repo import ChromaRepository
+        print(f"建库完成：{ChromaRepository(vector_db).count()} 个向量", flush=True)
         if args.question:
             embedding = embed_query_once(vector_db, args.question)
-            hits = vector_db._collection.query(
+            hits = ChromaRepository(vector_db).query(
                 query_embeddings=[embedding], n_results=min(5, len(documents)), include=["distances"]
             )
             print(f"问题：{args.question}")

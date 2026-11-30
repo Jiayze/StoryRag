@@ -2,13 +2,52 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import chromadb
 import pytest
 
+import env_loader
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_VECTOR_DB = (REPO_ROOT / "chroma_db").resolve()
+
+
+def pytest_addoption(parser):
+    parser.addoption("--real-corpus", action="store_true", help="Run the opt-in tests against local docs/.")
+
+
+def pytest_configure(config):
+    # Application modules still compute their path defaults during collection.
+    sandbox = tempfile.TemporaryDirectory(prefix="storyrag-tests-")
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(sandbox.cleanup)
+    config.add_cleanup(patch.undo)
+    patch.setattr(env_loader, "PROJECT_ROOT", Path(sandbox.name))
+    for key in list(os.environ):
+        if key.startswith(("RAG_", "STORYRAG_", "DEEPSEEK_", "SILICONFLOW_")):
+            patch.delenv(key)
+    patch.setenv("QT_QPA_PLATFORM", "offscreen")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--real-corpus"):
+        return
+    for item in items:
+        if item.get_closest_marker("real_corpus"):
+            item.add_marker(pytest.mark.skip(reason="Requires --real-corpus and local docs/."))
+
+
+@pytest.fixture(autouse=True)
+def restore_process_environment(monkeypatch, tmp_path):
+    original = os.environ.copy()
+    monkeypatch.setattr(env_loader, "PROJECT_ROOT", tmp_path)
+    yield
+    for key in os.environ.keys() - original.keys():
+        del os.environ[key]
+    os.environ.update({key: value for key, value in original.items() if os.environ.get(key) != value})
 
 
 @pytest.fixture(autouse=True)

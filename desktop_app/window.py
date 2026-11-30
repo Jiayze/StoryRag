@@ -10,12 +10,12 @@ from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QDialog,
     QFileDialog,
-    QFrame,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
-    QDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -53,14 +53,14 @@ from app_services import (
     rebuild_knowledge_base_from_local_files,
     rebuild_selected_corpus,
     reorder_file_volumes,
-    save_runtime_settings,
     save_alias_entries,
+    save_runtime_settings,
     update_corpus_incrementally,
 )
-from qa.context import format_selected_contexts
-from retrieval import format_debug_table
 from core import get_logger
 from core.http_headers import EXTRA_HEADERS_SETTING, parse_extra_headers_json
+from qa.context import format_selected_contexts
+from retrieval import format_debug_table
 
 from .dialogs import (
     AliasManagerDialog,
@@ -70,16 +70,38 @@ from .dialogs import (
     DeleteVolumesDialog,
     JsonSettingsField,
     LogViewerDialog,
-    SettingsDialog,
 )
 from .widgets import DropdownSelect
 from .workers import FunctionWorker
+
+SETTINGS_FIELD_LABELS = {
+    "DEEPSEEK_API_KEY": "DeepSeek API Key",
+    "DEEPSEEK_API_BASE": "DeepSeek API Base",
+    "DEEPSEEK_MODEL": "默认聊天模型",
+    "SILICONFLOW_API_KEY": "Embedding API Key",
+    "SILICONFLOW_API_BASE": "Embedding API Base",
+    "RAG_EMBEDDING_MODEL": "Embedding 模型",
+    "RAG_TOP_K": "最终保留数量（top_k）",
+    "RAG_EXTRA_HEADERS_JSON": "自定义请求头（JSON）",
+}
+
+SETTINGS_FIELD_HINTS = {
+    "DEEPSEEK_API_KEY": "用于问题分析、重排、回答生成",
+    "DEEPSEEK_API_BASE": "例如：https://api.deepseek.com",
+    "DEEPSEEK_MODEL": "例如：deepseek-v4-pro / deepseek-chat / gpt-4o-mini",
+    "SILICONFLOW_API_KEY": "用于向量化建库和检索 query embedding",
+    "SILICONFLOW_API_BASE": "例如：https://api.siliconflow.cn/v1",
+    "RAG_EMBEDDING_MODEL": "例如：BAAI/bge-m3",
+    "RAG_TOP_K": "1 到 10，默认 3",
+    "RAG_EXTRA_HEADERS_JSON": '例如：{"x-opencode-session": "my-session"}；使用 opencode 接口时该项可留空（会自动带上会话标识）',
+}
 
 logger = get_logger(__name__)
 
 DEBUG_PANEL_SETTING = "STORYRAG_SHOW_DEBUG_PANEL"
 QUERY_PREPROCESS_SETTING = "RAG_QUERY_PREPROCESS_USE_DEEPSEEK"
 BUILD_FALLBACK_SETTING = "RAG_PREPROCESS_ALLOW_FALLBACK"
+EXPAND_NEIGHBORS_SETTING = "RAG_EXPAND_NEIGHBORS"
 MAX_LOG_LINES = 3000
 
 
@@ -417,10 +439,14 @@ class StoryRagWindow(QMainWindow):
         return self.right_tabs
 
     def eventFilter(self, watched, event) -> bool:
-        if watched is getattr(self, "question_input", None) and event.type() == QEvent.MouseButtonPress:
-            if not self.has_corpora and not self.busy:
-                self.import_files()
-                return True
+        if (
+            watched is getattr(self, "question_input", None)
+            and event.type() == QEvent.MouseButtonPress
+            and not self.has_corpora
+            and not self.busy
+        ):
+            self.import_files()
+            return True
         return super().eventFilter(watched, event)
 
     def closeEvent(self, event) -> None:
@@ -536,10 +562,10 @@ class StoryRagWindow(QMainWindow):
 
         settings = load_runtime_settings()
         self.settings_inputs.clear()
-        for key, label in SettingsDialog.FIELD_LABELS.items():
+        for key, label in SETTINGS_FIELD_LABELS.items():
             field = JsonSettingsField() if key == EXTRA_HEADERS_SETTING else QLineEdit()
             field.setText(settings.get(key, ""))
-            field.setPlaceholderText(SettingsDialog.FIELD_HINTS.get(key, ""))
+            field.setPlaceholderText(SETTINGS_FIELD_HINTS.get(key, ""))
             if key.endswith("API_KEY"):
                 field.setEchoMode(QLineEdit.Password)
             self.settings_inputs[key] = field
@@ -563,6 +589,9 @@ class StoryRagWindow(QMainWindow):
         query_tip.setWordWrap(True)
         enhancement_layout.addWidget(query_tip)
         form.addRow("回答质量增强", enhancement_box)
+        self.expand_neighbors_checkbox = QCheckBox("启用本地相邻上下文扩展")
+        self.expand_neighbors_checkbox.setChecked(settings.get(EXPAND_NEIGHBORS_SETTING, "true").lower() == "true")
+        form.addRow("相邻上下文", self.expand_neighbors_checkbox)
         self.build_fallback_checkbox = QCheckBox("允许建库增强失败时使用本地结果继续")
         self.build_fallback_checkbox.setChecked(
             str(settings.get(BUILD_FALLBACK_SETTING, "false")).strip().lower() == "true"
@@ -642,6 +671,7 @@ class StoryRagWindow(QMainWindow):
         settings[BUILD_FALLBACK_SETTING] = (
             "true" if self.build_fallback_checkbox is not None and self.build_fallback_checkbox.isChecked() else "false"
         )
+        settings[EXPAND_NEIGHBORS_SETTING] = str(self.expand_neighbors_checkbox.isChecked()).lower()
         try:
             previous_embedding_model = load_runtime_settings().get("RAG_EMBEDDING_MODEL", "")
         except Exception:
@@ -1584,7 +1614,7 @@ class StoryRagWindow(QMainWindow):
         combo.clear()
         values: list[str] = []
         selected_index = 0
-        for index, option in enumerate(active_options):
+        for option in active_options:
             value = str(option.get("value") or option.get("label") or "").strip()
             if not value:
                 continue

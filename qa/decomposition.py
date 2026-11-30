@@ -9,9 +9,9 @@ from llm import build_answer_messages, get_validated_response, normalize_deepsee
 from llm.client import deepseek_model
 from retrieval import QueryPlan, QuerySubQuestion, RetrievalResult, analyze_query, retrieve_context
 from retrieval.aliases import relevant_alias_entries
+from retrieval.formatting import format_context, ranked_evidence_text
 
-from .context import format_selected_contexts
-
+from .context import normalize_selected_contexts
 
 logger = get_logger(__name__)
 
@@ -72,7 +72,8 @@ def answer_with_decomposition(
     logger.info(f"Decomposition produced {len(plan.sub_questions)} sub-questions.")
     evidence_sections: list[str] = []
     sub_results: list[tuple[QuerySubQuestion, RetrievalResult]] = []
-    selected_context_text = format_selected_contexts(selected_contexts)
+    pinned = normalize_selected_contexts(selected_contexts)
+    evidence_texts = [ranked_evidence_text(chunk) for chunk in pinned]
 
     # The final answer call is intentionally held until every local retrieval is complete.
     for sub_question in plan.sub_questions:
@@ -88,6 +89,7 @@ def answer_with_decomposition(
             use_llm_enrichment=False,
         )
         sub_results.append((sub_question, retrieval_result))
+        evidence_texts.extend(ranked_evidence_text(chunk) for chunk in retrieval_result.chunks)
         evidence_sections.append(
             _render_sub_result_block(
                 sub_question=sub_question,
@@ -104,7 +106,8 @@ def answer_with_decomposition(
     logger.info("Decomposition synthesis answer generation started.")
     api_messages = build_answer_messages(
         context_text="\n\n".join(section for section in evidence_sections if section.strip()),
-        selected_context_text=selected_context_text,
+        selected_context_text=format_context(pinned),
+        evidence_texts=evidence_texts,
         question=synthesis_question,
         core_question=question,
         retrieval_focus="Multi-query RAG verification: answer each sub-question, then synthesize.",
@@ -144,10 +147,11 @@ def _answer_single_query(
         top_k=top_k,
     )
     logger.info(f"Single-query retrieval completed with {len(retrieval_result.chunks)} ranked chunks.")
-    selected_context_text = format_selected_contexts(selected_contexts)
+    pinned = normalize_selected_contexts(selected_contexts)
     api_messages = build_answer_messages(
         context_text=retrieval_result.context_text,
-        selected_context_text=selected_context_text,
+        selected_context_text=format_context(pinned),
+        evidence_texts=[ranked_evidence_text(chunk) for chunk in (*pinned, *retrieval_result.chunks)],
         question=question,
         core_question=retrieval_result.query_plan.core_question,
         retrieval_focus=retrieval_result.query_plan.retrieval_focus,

@@ -8,7 +8,7 @@ $desktopPath = [Environment]::GetFolderPath("Desktop")
 $shortcutPath = Join-Path $desktopPath "StoryRAG - Launch.lnk"
 
 if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
-    throw "Project virtual environment not found: $pythonPath`nCreate .venv and install requirements.txt first."
+    throw "Project virtual environment not found: $pythonPath`nCreate .venv and run python -m pip install -e . first."
 }
 if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) {
     throw "Desktop entry point not found: $entryPoint"

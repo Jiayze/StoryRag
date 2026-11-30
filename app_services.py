@@ -2,25 +2,30 @@ from __future__ import annotations
 
 import json
 import shutil
-import os
-import retrieval.config as retrieval_config
 import tempfile
 import zipfile
-from datetime import datetime, timezone
-from threading import Event
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
+from typing import Any
 
+import retrieval.config as retrieval_config
+from core import get_logger
+from core.config import CHUNK_OVERLAP, CHUNK_SIZE, DEFAULT_TOP_K, EMBEDDING_MODEL_DEFAULT
+from core.http_headers import EXTRA_HEADERS_SETTING
+from core.settings import get_settings, get_settings_store
+from core.zip_files import check_zip_member, package_path_parts, safe_extract_zip
+from env_loader import resolve_project_path
 from knowledge_base import (
     DOC_DIR,
     build_corpus_vector_db,
+    delete_corpus_volumes,
     ensure_corpus_dir,
     ensure_doc_dir,
     get_all_txt_files,
-    get_corpus_txt_files,
     list_available_corpora,
     rebuild_existing_corpus,
-    delete_corpus_volumes,
     reorder_corpus_volumes,
     update_corpus_vector_db_incremental,
 )
@@ -34,21 +39,20 @@ from preprocessing.storage import (
     sanitize_corpus_name,
     save_aliases,
 )
+from providers.chat import DEFAULT_DEEPSEEK_MODEL
 from qa import answer_with_evidence, build_followup_payload_options
 from retrieval import (
     CHROMA_COLLECTION_NAME,
     CHROMA_DB_DIR,
-    COLLECTION_METADATA,
+    COLLECTION_METADATA as COLLECTION_METADATA,
     PROCESSED_DIR,
     close_vector_db,
     embedding_model,
     load_vector_db,
     read_collection_info,
 )
-from env_loader import resolve_project_path
-from core import get_logger
-from core.config import CHUNK_OVERLAP, CHUNK_SIZE, DEFAULT_TOP_K, EMBEDDING_MODEL_DEFAULT
-from core.http_headers import EXTRA_HEADERS_SETTING
+from storage.artifact_store import ArtifactStore
+from storage.vector_repo import ChromaRepository
 
 logger = get_logger(__name__)
 
@@ -85,29 +89,17 @@ def ensure_build_runtime() -> None:
 
 
 def safe_load_vector_db():
+    vector_db = None
     try:
         vector_db = load_vector_db()
-        return vector_db, int(vector_db._collection.count())
+        return vector_db, ChromaRepository(vector_db).count()
     except Exception:
+        close_vector_db(vector_db)
         return None, 0
 
 
 def count_indexed_vectors() -> int:
-    """打开向量库数一下条数后**立刻关闭**。
-
-    只为了拿个计数就别把客户端留着:Chroma 的共享 System 会一直持有 SQLite /
-    HNSW 文件句柄,``del`` / GC 都不释放,Windows 上会让随后的强制重建
-    (``shutil.rmtree``)报 WinError 32。GUI 每次刷新工作区都会走这里,
-    泄漏一次就等于整个进程生命周期都锁着库。
-    """
-    vector_db = None
-    try:
-        vector_db = load_vector_db()
-        return int(vector_db._collection.count())
-    except Exception:
-        return 0
-    finally:
-        close_vector_db(vector_db)
+    return read_collection_info(CHROMA_DB_DIR).vector_count
 
 
 def safe_load_processed_manifest() -> dict[str, Any]:
@@ -216,7 +208,7 @@ def preview_incremental_update(file_paths: list[str | Path], *, corpus_name: str
     from knowledge_base.service import _quick_load_text
     from preprocessing import load_corpus_result
 
-    doc_dir = ensure_doc_dir(DOC_DIR)
+    ensure_doc_dir(DOC_DIR)
     existing = load_corpus_result(corpus_name, PROCESSED_DIR)
     existing_by_name = {
         Path(str(document.relative_path).replace("\\", "/")).name: document
@@ -327,68 +319,7 @@ def load_search_scope_catalog() -> dict[str, dict[str, Any]]:
 
 def _load_corpus_volumes(corpus_name: str, storage_name: str | None = None) -> list[dict[str, Any]]:
     safe_name = storage_name or sanitize_corpus_name(corpus_name)
-    manifest_path = PROCESSED_DIR / CORPORA_DIRNAME / safe_name / "manifest.json"
-    if manifest_path.exists():
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            managed = manifest.get("volumes")
-            if isinstance(managed, list) and managed:
-                chunk_counts: dict[str, int] = {}
-                chunks_path = manifest_path.with_name("chunks.jsonl")
-                if chunks_path.exists():
-                    for line in chunks_path.read_text(encoding="utf-8").splitlines():
-                        if not line.strip():
-                            continue
-                        row = json.loads(line)
-                        metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-                        volume_id = str(metadata.get("volume_id") or "").strip()
-                        if volume_id:
-                            chunk_counts[volume_id] = chunk_counts.get(volume_id, 0) + 1
-                return [
-                    {
-                        "volume_id": str(volume.get("volume_id") or ""),
-                        "volume_label": str(volume.get("volume_label") or ""),
-                        "volume_index": int(volume.get("volume_index", 0) or 0),
-                        "chunk_count": chunk_counts.get(str(volume.get("volume_id") or ""), 0),
-                    }
-                    for volume in sorted(managed, key=lambda item: int(item.get("volume_index", 0) or 0))
-                    if str(volume.get("volume_id") or "").strip()
-                ]
-        except Exception:
-            logger.warning("Unable to read managed volumes for corpus '%s'.", corpus_name, exc_info=True)
-    chunks_path = PROCESSED_DIR / CORPORA_DIRNAME / safe_name / "chunks.jsonl"
-    volumes: dict[int, dict[str, Any]] = {}
-    unlabeled_count = 0
-    if not chunks_path.exists():
-        return []
-    with chunks_path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except Exception:
-                continue
-            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-            raw_index = row.get("volume_index", metadata.get("volume_index"))
-            label = str(row.get("volume_label") or metadata.get("volume_label") or "").strip()
-            try:
-                volume_index = int(raw_index)
-            except Exception:
-                unlabeled_count += 1
-                continue
-            record = volumes.setdefault(
-                volume_index,
-                {"volume_index": volume_index, "volume_label": label or f"第{volume_index}卷", "chunk_count": 0},
-            )
-            record["chunk_count"] = int(record.get("chunk_count", 0)) + 1
-            if label and not record.get("volume_label"):
-                record["volume_label"] = label
-    result = sorted(volumes.values(), key=lambda item: int(item.get("volume_index", 0)))
-    if unlabeled_count:
-        result.append({"volume_index": None, "volume_label": "未标卷内容", "chunk_count": unlabeled_count})
-    return result
-
+    return ArtifactStore(PROCESSED_DIR).volume_catalog(safe_name)
 
 def reorder_file_volumes(corpus_name: str, volume_ids: list[str]) -> list[dict[str, Any]]:
     return reorder_corpus_volumes(corpus_name, volume_ids)
@@ -413,26 +344,31 @@ def load_workspace_snapshot() -> dict[str, Any]:
     }
 
 
+RUNTIME_SETTINGS_DEFAULTS = {
+    "DEEPSEEK_API_KEY": "",
+    "DEEPSEEK_API_BASE": "https://api.deepseek.com",
+    "DEEPSEEK_MODEL": DEFAULT_DEEPSEEK_MODEL,
+    "SILICONFLOW_API_KEY": "",
+    "SILICONFLOW_API_BASE": "https://api.siliconflow.cn/v1",
+    "RAG_EMBEDDING_MODEL": EMBEDDING_MODEL_DEFAULT,
+    "RAG_EMBEDDING_MODE": "api",
+    "RAG_LATE_CHUNKING_MODEL": EMBEDDING_MODEL_DEFAULT,
+    "RAG_LATE_CHUNKING_WINDOW_TOKENS": "7000",
+    "RAG_LATE_CHUNKING_OVERLAP_TOKENS": "500",
+    "RAG_LATE_CHUNKING_CACHE_DIR": "cache/hf/hub",
+    "RAG_LATE_CHUNKING_DEVICE": "cpu",
+    "RAG_TOP_K": "3",
+    "RAG_PREPROCESS_ALLOW_FALLBACK": "false",
+    "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": "true",
+    "RAG_EXPAND_NEIGHBORS": "true",
+    "STORYRAG_SHOW_DEBUG_PANEL": "0",
+    EXTRA_HEADERS_SETTING: "",
+}
+
+
 def load_runtime_settings() -> dict[str, str]:
-    return {
-        "DEEPSEEK_API_KEY": os.getenv("DEEPSEEK_API_KEY", ""),
-        "DEEPSEEK_API_BASE": os.getenv("DEEPSEEK_API_BASE", "https://api.deepseek.com"),
-        "DEEPSEEK_MODEL": os.getenv("DEEPSEEK_MODEL", "dsv4pro"),
-        "SILICONFLOW_API_KEY": os.getenv("SILICONFLOW_API_KEY", ""),
-        "SILICONFLOW_API_BASE": os.getenv("SILICONFLOW_API_BASE", "https://api.siliconflow.cn/v1"),
-        "RAG_EMBEDDING_MODEL": os.getenv("RAG_EMBEDDING_MODEL", "BAAI/bge-m3"),
-        "RAG_EMBEDDING_MODE": os.getenv("RAG_EMBEDDING_MODE", "api"),
-        "RAG_LATE_CHUNKING_MODEL": os.getenv("RAG_LATE_CHUNKING_MODEL", "BAAI/bge-m3"),
-        "RAG_LATE_CHUNKING_WINDOW_TOKENS": os.getenv("RAG_LATE_CHUNKING_WINDOW_TOKENS", "7000"),
-        "RAG_LATE_CHUNKING_OVERLAP_TOKENS": os.getenv("RAG_LATE_CHUNKING_OVERLAP_TOKENS", "500"),
-        "RAG_LATE_CHUNKING_CACHE_DIR": os.getenv("RAG_LATE_CHUNKING_CACHE_DIR", "cache/hf/hub"),
-        "RAG_LATE_CHUNKING_DEVICE": os.getenv("RAG_LATE_CHUNKING_DEVICE", "cpu"),
-        "RAG_TOP_K": os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K)),
-        "RAG_PREPROCESS_ALLOW_FALLBACK": os.getenv("RAG_PREPROCESS_ALLOW_FALLBACK", "false"),
-        "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": os.getenv("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true"),
-        "STORYRAG_SHOW_DEBUG_PANEL": os.getenv("STORYRAG_SHOW_DEBUG_PANEL", "0"),
-        EXTRA_HEADERS_SETTING: os.getenv(EXTRA_HEADERS_SETTING, ""),
-    }
+    snapshot = get_settings()
+    return {key: snapshot.get(key, default) for key, default in RUNTIME_SETTINGS_DEFAULTS.items()}
 
 
 def load_chat_model_options(
@@ -445,7 +381,7 @@ def load_chat_model_options(
         active_settings.update({key: str(value).strip() for key, value in settings.items()})
 
     raw_configured_model = str(active_settings.get("DEEPSEEK_MODEL") or "").strip()
-    configured_model = normalize_deepseek_model(raw_configured_model or "deepseek-v4-pro")
+    configured_model = normalize_deepseek_model(raw_configured_model or DEFAULT_DEEPSEEK_MODEL)
     api_models: list[str] = []
     error = ""
     if fetch_from_api and active_settings.get("DEEPSEEK_API_KEY"):
@@ -484,68 +420,15 @@ def load_chat_model_options(
 
 
 def save_runtime_settings(settings: dict[str, str]) -> None:
-    allowed = {
-        "DEEPSEEK_API_KEY",
-        "DEEPSEEK_API_BASE",
-        "DEEPSEEK_MODEL",
-        "SILICONFLOW_API_KEY",
-        "SILICONFLOW_API_BASE",
-        "RAG_EMBEDDING_MODEL",
-        "RAG_EMBEDDING_MODE",
-        "RAG_LATE_CHUNKING_MODEL",
-        "RAG_LATE_CHUNKING_WINDOW_TOKENS",
-        "RAG_LATE_CHUNKING_OVERLAP_TOKENS",
-        "RAG_LATE_CHUNKING_CACHE_DIR",
-        "RAG_LATE_CHUNKING_DEVICE",
-        "RAG_TOP_K",
-        "RAG_PREPROCESS_ALLOW_FALLBACK",
-        "RAG_QUERY_PREPROCESS_USE_DEEPSEEK",
-        "STORYRAG_SHOW_DEBUG_PANEL",
-        EXTRA_HEADERS_SETTING,
-    }
-    env_path = resolve_project_path(None, ".env")
-    existing_lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
-    incoming = {key: str(value).strip() for key, value in settings.items() if key in allowed}
+    incoming = {key: str(value).strip() for key, value in settings.items() if key in RUNTIME_SETTINGS_DEFAULTS}
     if "RAG_TOP_K" in incoming:
         incoming["RAG_TOP_K"] = str(normalize_top_k(incoming["RAG_TOP_K"]))
-    written: set[str] = set()
-    output: list[str] = []
-    for line in existing_lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in line:
-            output.append(line)
-            continue
-        key = line.split("=", 1)[0].strip()
-        if key in incoming:
-            output.append(f"{key}={incoming[key]}")
-            os.environ[key] = incoming[key]
-            written.add(key)
-        else:
-            output.append(line)
-    for key, value in incoming.items():
-        if key not in written:
-            output.append(f"{key}={value}")
-            os.environ[key] = value
-    env_path.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
-    _apply_runtime_settings(incoming)
-
-
-def _apply_runtime_settings(settings: dict[str, str]) -> None:
-    # 凭证/接口地址/模型名已在各自模块按调用实时读取(见 llm/client.py、
-    # retrieval/config.py),这里只需同步 embedding 模型名相关的派生常量。
-    if "RAG_EMBEDDING_MODEL" not in settings:
-        return
-    # 空值也必须同步:用户"先保存过 model-A、再清空输入框保存"时,若在这里跳过,
-    # 进程内会继续用陈旧的 model-A,而**下一个进程**实际生效的是默认模型 ——
-    # 于是"清空后要不要提醒重建"的判断会依赖进程,静默漏提醒。
-    embedding_model = str(settings.get("RAG_EMBEDDING_MODEL") or "").strip() or EMBEDDING_MODEL_DEFAULT
-    retrieval_config.EMBEDDING_MODEL = embedding_model
-    retrieval_config.COLLECTION_METADATA["embedding_model"] = embedding_model
+    get_settings_store().save(incoming, env_file=resolve_project_path(None, ".env"))
 
 
 def configured_embedding_model() -> str:
     """当前配置里的 embedding 模型名(会随保存设置立刻变化)。"""
-    return str(COLLECTION_METADATA.get("embedding_model", "") or "").strip()
+    return embedding_model()
 
 
 def built_embedding_model() -> str:
@@ -591,6 +474,7 @@ def embedding_model_change_notice(new_model: str) -> str:
 PACKAGE_MANIFEST_NAME = "storyrag_package_manifest.json"
 PACKAGE_TYPE = "storyrag_kb_package"
 PACKAGE_VERSION = 1
+MAX_PACKAGE_MANIFEST_BYTES = 16 << 20
 
 
 def _embedding_signature(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -642,7 +526,7 @@ def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str
     package_manifest = {
         "package_type": PACKAGE_TYPE,
         "package_version": PACKAGE_VERSION,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "app_name": "StoryRAG",
         "corpora": corpora,
         **_built_embedding_signature(),
@@ -736,9 +620,10 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
 
     zip_path = Path(zip_path).resolve()
     with tempfile.TemporaryDirectory(prefix="storyrag_import_") as tmp:
-        temp_dir = Path(tmp)
+        temp_dir = Path(tmp) / "package"
+        temp_dir.mkdir()
         with zipfile.ZipFile(zip_path, "r") as archive:
-            archive.extractall(temp_dir)
+            safe_extract_zip(archive, temp_dir)
 
         corpora = [item for item in info.get("corpora", []) if isinstance(item, dict)]
         corpus_names = [str(item.get("corpus_name", "")).strip() for item in corpora if str(item.get("corpus_name", "")).strip()]
@@ -751,11 +636,13 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
             raise ValueError("Package embedding metadata does not match its stored vector collection.")
         imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
         local_db = load_vector_db()
-        rollback_dir = temp_dir / "rollback"
-        rollback_dir.mkdir(parents=True, exist_ok=True)
-        rollback_payloads = _snapshot_local_corpora(local_db, corpus_names, rollback_dir)
-        aliases_before = load_aliases(PROCESSED_DIR)
+        rollback_dir = Path(tmp) / "rollback"
+        rollback_payloads = None
+        aliases_before = None
         try:
+            rollback_dir.mkdir()
+            rollback_payloads = _snapshot_local_corpora(local_db, corpus_names, rollback_dir)
+            aliases_before = load_aliases(PROCESSED_DIR)
             for corpus_name in corpus_names:
                 _delete_local_corpus(local_db, corpus_name)
 
@@ -766,14 +653,9 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
             _rewrite_global_processed_manifest()
             _validate_vector_counts(local_db, corpora, source_label="Imported workspace")
         except Exception:
-            logger.exception("Knowledge package import failed; rolling back local corpora.")
-            _restore_local_corpora(
-                local_db,
-                corpus_names,
-                rollback_dir,
-                rollback_payloads,
-                aliases_before,
-            )
+            if rollback_payloads is not None and aliases_before is not None:
+                logger.exception("Knowledge package import failed; rolling back local corpora.")
+                _restore_local_corpora(local_db, corpus_names, rollback_dir, rollback_payloads, aliases_before)
             raise
         finally:
             close_vector_db(local_db)
@@ -839,8 +721,12 @@ def _read_package_manifest(zip_path: Path) -> dict[str, Any]:
         raise FileNotFoundError(zip_path)
     try:
         with zipfile.ZipFile(zip_path, "r") as archive:
-            with archive.open(PACKAGE_MANIFEST_NAME) as handle:
-                payload = json.loads(handle.read().decode("utf-8"))
+            member = archive.getinfo(PACKAGE_MANIFEST_NAME)
+            check_zip_member(member)
+            if member.file_size > MAX_PACKAGE_MANIFEST_BYTES:
+                raise ValueError("Knowledge package manifest exceeds the size limit.")
+            with archive.open(member) as handle:
+                payload = json.load(handle)
     except KeyError as exc:
         raise ValueError("This is not a StoryRAG knowledge package: missing package manifest.") from exc
     except zipfile.BadZipFile as exc:
@@ -870,7 +756,7 @@ def _validate_vector_counts(vector_db, corpora: list[dict[str, Any]], *, source_
             mismatches.append("<unnamed>: missing corpus_name")
             continue
         expected = _expected_chunk_count(corpus)
-        payload = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+        payload = ChromaRepository(vector_db).get(where={"corpus_name": corpus_name}, include=[])
         actual = len(payload.get("ids", []) if isinstance(payload, dict) else [])
         counts[corpus_name] = actual
         if actual != expected:
@@ -893,7 +779,7 @@ def _load_validated_import_payloads(
         for corpus in corpora:
             corpus_name = str(corpus.get("corpus_name", "")).strip()
             expected = _expected_chunk_count(corpus)
-            payload = imported_db._collection.get(
+            payload = ChromaRepository(imported_db).get(
                 where={"corpus_name": corpus_name},
                 include=["documents", "metadatas", "embeddings"],
             )
@@ -933,9 +819,18 @@ def _validate_imported_artifacts(temp_dir: Path, corpora: list[dict[str, Any]]) 
     imported_docs = temp_dir / "docs"
     imported_processed = temp_dir / "processed" / CORPORA_DIRNAME
     problems: list[str] = []
+    allowed_corpora: set[str] = set()
+    declared_documents: set[Path] = set()
     for corpus in corpora:
         corpus_name = str(corpus.get("corpus_name", "")).strip()
         storage_name = str(corpus.get("storage_name") or sanitize_corpus_name(corpus_name))
+        if len(package_path_parts(corpus_name)) != 1 or storage_name != sanitize_corpus_name(corpus_name):
+            raise ValueError(f"Invalid knowledge package corpus path: {corpus_name!r}, {storage_name!r}.")
+        package_path_parts(storage_name)
+        allowed_corpora.add(corpus_name)
+        for root, name in ((DOC_DIR, corpus_name), (PROCESSED_DIR / CORPORA_DIRNAME, storage_name)):
+            if not (root / name).resolve().is_relative_to(root.resolve()):
+                raise ValueError(f"Knowledge package corpus target leaves the workspace: {name!r}.")
         expected = _expected_chunk_count(corpus)
         corpus_dir = imported_processed / storage_name
         chunks_path = corpus_dir / "chunks.jsonl"
@@ -951,12 +846,17 @@ def _validate_imported_artifacts(temp_dir: Path, corpora: list[dict[str, Any]]) 
         for document in corpus.get("documents", []) or []:
             if not isinstance(document, dict):
                 continue
-            relative = Path(str(document.get("relative_path", "")).replace("/", os.sep))
-            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
-                problems.append(f"{corpus_name}: invalid document path '{relative}'")
-                continue
+            relative = Path(*package_path_parts(str(document.get("relative_path", "")).replace("\\", "/")))
+            declared_documents.add(relative)
             if not (imported_docs / relative).is_file():
                 problems.append(f"{corpus_name}: missing source document '{relative.as_posix()}'")
+    for source in imported_docs.rglob("*"):
+        if source.is_file():
+            relative = source.relative_to(imported_docs)
+            if relative.parts[0] not in allowed_corpora and relative not in declared_documents:
+                problems.append(f"Undeclared source document '{relative.as_posix()}'")
+            if not (DOC_DIR / relative).resolve().is_relative_to(DOC_DIR.resolve()):
+                problems.append(f"Source document target leaves the workspace: '{relative.as_posix()}'")
     if problems:
         raise ValueError("Knowledge package files are incomplete: " + "; ".join(problems))
 
@@ -965,7 +865,7 @@ def _upsert_chroma_payloads(local_db, payloads: dict[str, dict[str, list[Any]]])
     for corpus_name, payload in payloads.items():
         if not payload["ids"]:
             raise ValueError(f"Cannot import corpus '{corpus_name}' without vectors.")
-        local_db._collection.upsert(
+        ChromaRepository(local_db).upsert(
             ids=payload["ids"],
             documents=payload["documents"],
             metadatas=payload["metadatas"],
@@ -978,7 +878,7 @@ def _snapshot_local_corpora(local_db, corpus_names: list[str], rollback_dir: Pat
     docs_root = rollback_dir / "docs"
     processed_root = rollback_dir / "processed"
     for corpus_name in corpus_names:
-        payload = local_db._collection.get(
+        payload = ChromaRepository(local_db).get(
             where={"corpus_name": corpus_name},
             include=["documents", "metadatas", "embeddings"],
         )
@@ -1035,7 +935,7 @@ def _restore_local_corpora(
 
 def _delete_local_corpus(vector_db, corpus_name: str) -> None:
     try:
-        existing = vector_db._collection.get(where={"corpus_name": corpus_name}, include=[])
+        existing = ChromaRepository(vector_db).get(where={"corpus_name": corpus_name}, include=[])
         ids = existing.get("ids", []) if isinstance(existing, dict) else []
         if ids:
             vector_db.delete(ids=ids)
@@ -1135,7 +1035,7 @@ def ask_story_question(
             question_history=question_history,
             selected_contexts=selected_contexts,
             model=active_model,
-            top_k=normalize_top_k(top_k if top_k is not None else os.getenv("RAG_TOP_K", str(DEFAULT_TOP_K))),
+            top_k=normalize_top_k(top_k if top_k is not None else get_settings().get("RAG_TOP_K", str(DEFAULT_TOP_K))),
         )
     finally:
         # 自己开的客户端自己关:不关就等于每次提问都把向量库锁死在进程里。

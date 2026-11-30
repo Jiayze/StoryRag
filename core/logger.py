@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import logging
-import os
+
+from .settings import get_settings
 
 # 全项目共用的根 logger 名称,子 logger 以 "storyrag.xxx" 形式挂在其下
 _ROOT_NAME = "storyrag"
@@ -23,7 +24,7 @@ def _configure_root() -> None:
     if _configured:
         return
 
-    level_name = os.getenv("RAG_LOG_LEVEL", "INFO").strip().upper()
+    level_name = get_settings().get("RAG_LOG_LEVEL", "INFO").strip().upper()
     level = getattr(logging, level_name, logging.INFO)
 
     root = logging.getLogger(_ROOT_NAME)

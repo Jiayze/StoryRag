@@ -2,26 +2,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
 
-from env_loader import load_project_env
 from core import get_logger
-from llm.client import (
+from core.config import QUERY_ENRICHMENT_CACHE_DIR, query_enrichment_enabled
+from core.settings import get_settings
+from providers.chat import (
     create_deepseek_client,
     deepseek_api_key,
     deepseek_model,
     normalize_deepseek_model,
 )
-from core.config import QUERY_ENRICHMENT_CACHE_DIR, query_enrichment_enabled
-
-
-load_project_env()
-
 
 logger = get_logger(__name__)
 
@@ -33,7 +28,7 @@ QUERY_ENRICHMENT_CACHE_VERSION = "v5"
 
 def query_enrichment_model() -> str:
     """实时读取查询增强模型名;未配置时回退到默认 DeepSeek 模型。"""
-    return (os.getenv("RAG_QUERY_PREPROCESS_DEEPSEEK_MODEL") or "").strip() or deepseek_model()
+    return (get_settings().get("RAG_QUERY_PREPROCESS_DEEPSEEK_MODEL") or "").strip() or deepseek_model()
 
 
 @dataclass(slots=True)

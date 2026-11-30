@@ -16,12 +16,12 @@ openai SDK 的 ``default_headers`` 会合并进该客户端的每个请求,所�
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from .logger import get_logger
+from .settings import get_settings
 
 logger = get_logger(__name__)
 
@@ -41,7 +41,7 @@ def opencode_session_id() -> str:
     """本次运行的 opencode 会话标识(进程内稳定,可被环境变量固定)。"""
     global _session_id
     if _session_id is None:
-        configured = (os.getenv(OPENCODE_SESSION_SETTING) or "").strip()
+        configured = (get_settings().get(OPENCODE_SESSION_SETTING) or "").strip()
         _session_id = configured or uuid.uuid4().hex
     return _session_id
 
@@ -89,7 +89,7 @@ def parse_extra_headers_json(raw: str) -> dict[str, str]:
 
 def extra_headers_from_env() -> dict[str, str]:
     """解析用户自定义请求头;内容不合法时只记日志并忽略,绝不因此中断请求。"""
-    raw = (os.getenv(EXTRA_HEADERS_SETTING) or "").strip()
+    raw = (get_settings().get(EXTRA_HEADERS_SETTING) or "").strip()
     if not raw:
         return {}
     try:

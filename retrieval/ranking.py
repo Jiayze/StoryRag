@@ -6,6 +6,9 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from core import get_logger
+from core.settings import get_settings
+from core.text import append_without_overlap
+from storage.vector_repo import ChromaRepository
 
 from .config import (
     DEFAULT_DENSE_WEIGHT,
@@ -28,8 +31,8 @@ from .config import (
     DEFAULT_SUMMARY_WEIGHT,
     DEFAULT_TOP_K,
 )
-from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .metadata import metadata_list, restore_runtime_metadata
+from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .query import (
     analyze_query,
     extract_keywords,
@@ -205,7 +208,7 @@ def retrieve_context(
     if diagnostics is not None:
         diagnostics["selected_top_k"] = _diagnostic_ids(ranked)
     if expand_neighbors is None:
-        expand_neighbors = True
+        expand_neighbors = get_settings().expand_neighbors
     if expand_neighbors:
         ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
     if diagnostics is not None:
@@ -413,7 +416,7 @@ def _apply_rerank(
 
     for item in head:
         item.base_score = item.ranking_score
-    for item, score in zip(head, scores):
+    for item, score in zip(head, scores, strict=False):
         if score is None:
             continue
         item.rerank_score = max(0.0, min(1.0, score))
@@ -1073,26 +1076,8 @@ def merge_adjacent_texts(prev_text: str = "", current_text: str = "", next_text:
     for piece in pieces:
         if not piece:
             continue
-        merged = _append_without_overlap(merged, piece) if merged else piece
+        merged = append_without_overlap(merged, piece, min_overlap=20)
     return merged
-
-
-def _append_without_overlap(left: str, right: str, *, min_overlap: int = 20, max_scan: int = 300) -> str:
-    left = str(left or "").strip()
-    right = str(right or "").strip()
-    if not left:
-        return right
-    if not right:
-        return left
-    max_overlap = min(len(left), len(right), max_scan)
-    best = 0
-    for size in range(max_overlap, min_overlap - 1, -1):
-        if left[-size:] == right[:size]:
-            best = size
-            break
-    if best:
-        return left + right[best:]
-    return left + "\n" + right
 
 
 def _fetch_chunks_by_ids(db: Chroma, chunk_ids: list[str]) -> list[Document]:
@@ -1100,7 +1085,7 @@ def _fetch_chunks_by_ids(db: Chroma, chunk_ids: list[str]) -> list[Document]:
     if not cleaned:
         return []
     try:
-        payload = db._collection.get(ids=cleaned, include=["documents", "metadatas"])
+        payload = ChromaRepository(db).get(ids=cleaned, include=["documents", "metadatas"])
     except Exception:
         return []
 
@@ -1108,7 +1093,7 @@ def _fetch_chunks_by_ids(db: Chroma, chunk_ids: list[str]) -> list[Document]:
     documents = payload.get("documents", []) if isinstance(payload, dict) else []
     metadatas = payload.get("metadatas", []) if isinstance(payload, dict) else []
     results: list[Document] = []
-    for chunk_id, text, metadata in zip(ids, documents, metadatas):
+    for chunk_id, text, metadata in zip(ids, documents, metadatas, strict=False):
         if not text:
             continue
         doc = Document(page_content=text, metadata=metadata or {}, id=chunk_id)
@@ -1122,7 +1107,7 @@ def _hit_keywords(text: str, keywords: list[str]) -> list[str]:
 
 def _collection_count(db: Chroma) -> int:
     try:
-        return int(db._collection.count())
+        return int(ChromaRepository(db).count())
     except Exception:
         return 0
 
@@ -1180,10 +1165,7 @@ def _has_manual_volume_filter(search_scope: dict | None) -> bool:
     volumes = search_scope.get("volumes", {})
     if not isinstance(volumes, dict):
         return False
-    for values in volumes.values():
-        if values:
-            return True
-    return False
+    return any(values for values in volumes.values())
 
 
 def _target_volume_filter(query_plan: QueryPlan, base_filter: dict | None) -> dict | None:
@@ -1260,7 +1242,7 @@ def _exact_multi_keyword_search(
     if len(clauses) < 2:
         return []
     try:
-        payload = db._collection.get(
+        payload = ChromaRepository(db).get(
             where=metadata_filter or None,
             where_document={"$and": clauses},
             include=["documents", "metadatas"],
@@ -1273,7 +1255,7 @@ def _exact_multi_keyword_search(
     metadatas = payload.get("metadatas", []) if isinstance(payload, dict) else []
     return [
         (Document(page_content=text, metadata=metadata or {}, id=chunk_id), None)
-        for chunk_id, text, metadata in zip(ids, documents, metadatas)
+        for chunk_id, text, metadata in zip(ids, documents, metadatas, strict=False)
         if text
     ]
 

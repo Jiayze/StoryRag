@@ -34,4 +34,4 @@
 与轻量实验保存的旧式数据库指纹相同：`True`。该旧式指纹是hex正文经过JSON序列化后的SHA-256，与直接文件SHA-256口径不同。
 审计脚本只写本报告及runtime_audit.json。JSON含安全配置白名单、字段统计、正文比对、冻结产物及代码指纹。不记录任何API凭证，不反序列化HNSW pickle。
 
-代码依据：retrieval/query.py（产物选择与人物/关系索引），retrieval/ranking.py（基础分和重排入池），retrieval/vectorstore.py（正式向量查询），scripts/evaluate_lightweight_scheme.py（local_features及正文产物），scripts/evaluate_retrieval_followup.py（exact_search_for）。
+代码依据：retrieval/query.py（产物选择与人物/关系索引），retrieval/ranking.py（基础分和重排入池），retrieval/vectorstore.py（正式向量查询），eval/runners/evaluate_lightweight_scheme.py（local_features及正文产物），eval/runners/evaluate_retrieval_followup.py（exact_search_for）。

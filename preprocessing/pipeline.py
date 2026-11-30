@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
-from typing import Callable
 
+from core import get_logger, raise_if_cancelled
 from core.config import (
     CHAPTER_SUMMARY_LENGTH,
     CHUNK_OVERLAP,
@@ -21,7 +21,8 @@ from core.config import (
     MIN_RELATION_PERSON_FREQUENCY,
     PREPROCESS_CONCURRENCY,
 )
-from core import get_logger, raise_if_cancelled
+from core.text import DOTTED_NAME_BODY, normalize_name_dots, sha1_hex as _sha1_hex, stable_id as _stable_id
+
 from .enrichment import build_enricher, merge_keywords, merge_metadata
 from .schema import (
     ChapterArtifact,
@@ -30,7 +31,6 @@ from .schema import (
     RelationArtifact,
     SourceDocumentArtifact,
 )
-
 
 logger = get_logger(__name__)
 
@@ -49,18 +49,15 @@ CHAPTER_PATTERNS = (
 TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fff]{2,8}|[A-Za-z][A-Za-z0-9_-]{1,31}")
 CN_NAME_PATTERN = re.compile(r"(?<![\u4e00-\u9fff])[\u4e00-\u9fff]{2,4}(?![\u4e00-\u9fff])")
 EN_NAME_PATTERN = re.compile(r"\b[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?\b")
-DOTTED_NAME_PATTERN = re.compile(
-    r"(?<![\u4e00-\u9fffA-Za-z])"
-    r"(?:[\u4e00-\u9fff]{1,4}|[A-Za-z]{1,12})·(?:[\u4e00-\u9fff]{1,4}|[A-Za-z]{1,12})"
-    r"(?![\u4e00-\u9fffA-Za-z])"
-)
+DOTTED_NAME_PATTERN = re.compile(rf"(?<![\u4e00-\u9fffA-Za-z·•・]){DOTTED_NAME_BODY}(?![\u4e00-\u9fffA-Za-z·•・])")
+
 TITLED_NAME_PATTERN = re.compile(
-    r"([\u4e00-\u9fff]{2,4}|[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?|[\u4e00-\u9fffA-Za-z]{1,4}·[\u4e00-\u9fffA-Za-z]{1,4})"
+    rf"({DOTTED_NAME_BODY}|[\u4e00-\u9fff]{{2,4}}|[A-Z][a-z]{{1,20}}(?:\s+[A-Z][a-z]{{1,20}})?)"
     r"(先生|太太|夫人|教授|小姐|同学|女士)"
 )
-INTRO_NAME_PATTERN = re.compile(
-    r"(?:名叫|叫做|叫|名为)([\u4e00-\u9fff]{2,4}|[A-Z][a-z]{1,20}|[\u4e00-\u9fffA-Za-z]{1,4}·[\u4e00-\u9fffA-Za-z]{1,4})"
-)
+
+INTRO_NAME_PATTERN = re.compile(rf"(?:名叫|叫做|叫|名为)({DOTTED_NAME_BODY}|[\u4e00-\u9fff]{{2,4}}|[A-Z][a-z]{{1,20}})")
+
 NAME_CONTEXT_PATTERN = re.compile(r"(先生|太太|小姐|教授|同学|女士|男孩|女孩|夫人|老师|名叫|叫做|叫)")
 LINE_NOISE_PATTERN = re.compile(r"^\s*(page\s*\d+|\d+)\s*$", re.IGNORECASE)
 CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -451,7 +448,7 @@ def preprocess_files(
 
     return PreprocessingResult(
         pipeline_version=PIPELINE_VERSION,
-        generated_at=datetime.now(timezone.utc).isoformat(),
+        generated_at=datetime.now(UTC).isoformat(),
         documents=documents,
         chapters=chapters,
         chunks=chunks,
@@ -774,10 +771,10 @@ def _chunk_document(
 
         # 阶段2:并发增强(每个 chunk 一次 LLM 调用,纯网络等待,用线程池并发;结果写回各自记录)
         if enricher and prepared_chunks:
-            def _enrich_one(record: dict) -> None:
+            def _enrich_one(record: dict, chapter_title: str = chapter.title) -> None:
                 raise_if_cancelled(cancel_event)
                 record["enrichment"] = enricher.enrich_chunk(
-                    chapter_title=chapter.title,
+                    chapter_title=chapter_title,
                     text=record["text"],
                     fallback_keywords=record["keywords"],
                     fallback_metadata=record["metadata"],
@@ -1359,6 +1356,7 @@ def _titled_person_candidates(text: str) -> list[str]:
 
 
 def _normalize_person_candidate(value: str) -> str:
+    value = normalize_name_dots(value)
     value = re.sub(r"[^\u4e00-\u9fffA-Za-z·]+", "", value).strip()
     for prefix in NOISY_NAME_PREFIXES:
         if value.startswith(prefix) and len(value) > len(prefix) + 1:
@@ -1368,7 +1366,7 @@ def _normalize_person_candidate(value: str) -> str:
         if value.endswith(suffix) and len(value) > len(suffix) + 1:
             value = value[: -len(suffix)]
             break
-    value = re.split(r"(先生|太太|夫人|教授|小姐|同学|女士|说道|说|问道|问|回答|看着|看|听到|来到|走到|在)", value, 1)[0]
+    value = re.split(r"(先生|太太|夫人|教授|小姐|同学|女士|说道|说|问道|问|回答|看着|看|听到|来到|走到|在)", value, maxsplit=1)[0]
     if len(value) < 2:
         return ""
     if value in STOPWORDS or value in GENERIC_ROLE_WORDS or value in NON_PERSON_TERMS:
@@ -1386,18 +1384,7 @@ def _normalize_person_candidate(value: str) -> str:
     if value.isdigit():
         return ""
     if "·" in value:
-        parts = value.split("·")
-        if any(len(part) > 8 or len(part) < 1 for part in parts):
-            return ""
-        left, right = parts[0], parts[1]
-        if all("\u4e00" <= char <= "\u9fff" for char in left):
-            left = left[-4:]
-        if all("\u4e00" <= char <= "\u9fff" for char in right):
-            right = right[:4]
-        value = f"{left}·{right}"
-        if len(left) < 1 or len(right) < 1:
-            return ""
-        return value
+        return value if re.fullmatch(DOTTED_NAME_BODY, value) else ""
     if all("\u4e00" <= char <= "\u9fff" for char in value):
         if value in {"波特"}:
             return ""
@@ -1718,17 +1705,12 @@ def _looks_like_high_confidence_person(person: str) -> bool:
         return False
     if person.endswith(BAD_NAME_ENDINGS):
         return False
-    if "路" in person:
+    if re.fullmatch(DOTTED_NAME_BODY, person):
         return True
     if all("\u4e00" <= char <= "\u9fff" for char in person):
         if len(person) == 2:
             return True
-        if len(person) in (3, 4) and (
-            person[:2] in COMMON_SURNAME_PREFIXES
-            or person[0] in "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜"
-        ):
-            return True
-        return False
+        return bool(len(person) in (3, 4) and (person[:2] in COMMON_SURNAME_PREFIXES or person[0] in "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜"))
     return bool(re.fullmatch(r"[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?", person))
 
 
@@ -1813,9 +1795,7 @@ def _trigger_is_close_to_pair(
         return True
     if abs(trigger_start - pair_end) <= 8:
         return True
-    if abs(pair_start - trigger_end) <= 8:
-        return True
-    return False
+    return abs(pair_start - trigger_end) <= 8
 
 
 def _has_title_near_person(sentence: str, person: str, titles: tuple[str, ...]) -> bool:
@@ -1850,10 +1830,7 @@ def _person_distance_to_nearest_trigger(
 
 
 def _person_has_mention_after_index(sentence: str, person: str, start_index: int) -> bool:
-    for match in re.finditer(re.escape(person), sentence):
-        if match.start() >= start_index:
-            return True
-    return False
+    return any(match.start() >= start_index for match in re.finditer(re.escape(person), sentence))
 
 
 def _split_text(text: str) -> list[str]:
@@ -2044,16 +2021,6 @@ def _link_adjacent_chunks(chunks: list[ChunkArtifact], chapter_chunk_ids: list[s
 def _common_base_dir(file_paths: list[Path]) -> Path:
     resolved = [str(path.resolve()) for path in file_paths]
     return Path(os.path.commonpath(resolved))
-
-
-def _stable_id(prefix: str, *parts: str) -> str:
-    joined = "||".join(parts)
-    digest = hashlib.sha1(joined.encode("utf-8")).hexdigest()[:24]
-    return f"{prefix}_{digest}"
-
-
-def _sha1_hex(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
 def _infer_corpus_name(relative_path: str) -> str:

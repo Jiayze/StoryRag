@@ -1,21 +1,19 @@
 from __future__ import annotations
 
 import json
-import shutil
 from collections import defaultdict
 from pathlib import Path
 
-from env_loader import load_project_env
 from core.config import PROCESSED_DIR
+from storage.artifact_store import (
+    ALIASES_FILENAME,
+    CORPORA_DIRNAME as CORPORA_DIRNAME,
+    ArtifactStore,
+    sanitize_corpus_name as sanitize_corpus_name,
+    summarize_volumes,
+)
 
-from .schema import PreprocessingResult
-from .schema import ChapterArtifact, ChunkArtifact, RelationArtifact, SourceDocumentArtifact
-
-
-load_project_env()
-
-CORPORA_DIRNAME = "corpora"
-ALIASES_FILENAME = "aliases.json"
+from .schema import ChapterArtifact, ChunkArtifact, PreprocessingResult, RelationArtifact, SourceDocumentArtifact
 
 
 def ensure_processed_dir(directory: Path = PROCESSED_DIR) -> Path:
@@ -53,7 +51,7 @@ def load_manifest(output_dir: Path = PROCESSED_DIR, corpus_name: str | None = No
         manifest_path = ensure_processed_dir(output_dir) / "manifest.json"
     if not manifest_path.exists():
         return {}
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
+    return ArtifactStore.read_json(manifest_path)
 
 
 def load_corpus_result(corpus_name: str, output_dir: Path = PROCESSED_DIR) -> PreprocessingResult | None:
@@ -61,14 +59,14 @@ def load_corpus_result(corpus_name: str, output_dir: Path = PROCESSED_DIR) -> Pr
     if not corpus_dir.exists():
         return None
     manifest = load_manifest(output_dir, corpus_name)
-    documents = [SourceDocumentArtifact(**row) for row in _read_jsonl(corpus_dir / "documents.jsonl")]
+    documents = [SourceDocumentArtifact(**row) for row in ArtifactStore.iter_jsonl(corpus_dir / "documents.jsonl")]
     return PreprocessingResult(
         pipeline_version=str(manifest.get("pipeline_version", "unknown")),
         generated_at=str(manifest.get("generated_at", "")),
         documents=documents,
-        chapters=[ChapterArtifact(**row) for row in _read_jsonl(corpus_dir / "chapters.jsonl")],
-        chunks=[ChunkArtifact(**row) for row in _read_jsonl(corpus_dir / "chunks.jsonl")],
-        relations=[RelationArtifact(**row) for row in _read_jsonl(corpus_dir / "relations.jsonl")],
+        chapters=[ChapterArtifact(**row) for row in ArtifactStore.iter_jsonl(corpus_dir / "chapters.jsonl")],
+        chunks=[ChunkArtifact(**row) for row in ArtifactStore.iter_jsonl(corpus_dir / "chunks.jsonl")],
+        relations=[RelationArtifact(**row) for row in ArtifactStore.iter_jsonl(corpus_dir / "relations.jsonl")],
         volumes=_normalize_volume_records(manifest.get("volumes"), documents),
     )
 
@@ -92,12 +90,6 @@ def list_corpora(output_dir: Path = PROCESSED_DIR) -> list[dict]:
     return []
 
 
-def sanitize_corpus_name(name: str) -> str:
-    cleaned = "".join(char if char.isalnum() or char in ("-", "_") else "_" for char in str(name).strip())
-    cleaned = cleaned.strip("_")
-    return cleaned or "default"
-
-
 def load_aliases(output_dir: Path = PROCESSED_DIR) -> dict[str, list[dict]]:
     aliases_path = ensure_processed_dir(output_dir) / ALIASES_FILENAME
     if not aliases_path.exists():
@@ -108,40 +100,23 @@ def load_aliases(output_dir: Path = PROCESSED_DIR) -> dict[str, list[dict]]:
 
 def save_aliases(payload: dict[str, list[dict]], output_dir: Path = PROCESSED_DIR) -> Path:
     aliases_path = ensure_processed_dir(output_dir) / ALIASES_FILENAME
-    _write_json(aliases_path, payload)
+    ArtifactStore.write_json(aliases_path, payload)
     return aliases_path
 
 
 def _persist_single_result(result: PreprocessingResult, corpus_dir: Path) -> None:
-    temp_dir = corpus_dir.with_name(f"{corpus_dir.name}_tmp")
-
-    if temp_dir.exists():
-        shutil.rmtree(temp_dir)
-    temp_dir.mkdir(parents=True, exist_ok=True)
-
-    _write_json(temp_dir / "manifest.json", result.build_manifest())
-    _write_jsonl(temp_dir / "documents.jsonl", [item.to_dict() for item in result.documents])
-    _write_jsonl(temp_dir / "chapters.jsonl", [item.to_dict() for item in result.chapters])
-    _write_jsonl(temp_dir / "chunks.jsonl", [item.to_dict() for item in result.chunks])
-    _write_jsonl(temp_dir / "relations.jsonl", [item.to_dict() for item in result.relations])
-
-    backup_dir = corpus_dir.with_name(f"{corpus_dir.name}_bak")
-    if backup_dir.exists():
-        shutil.rmtree(backup_dir)
-
-    if corpus_dir.exists():
-        corpus_dir.rename(backup_dir)
-
-    try:
-        temp_dir.rename(corpus_dir)
-    except Exception:
-        if backup_dir.exists() and not corpus_dir.exists():
-            backup_dir.rename(corpus_dir)
-        raise
-    else:
-        if backup_dir.exists():
-            shutil.rmtree(backup_dir)
-
+    store = ArtifactStore(corpus_dir.parents[1])
+    with store.stage_corpus(corpus_dir) as temp_dir:
+        manifest = result.build_manifest()
+        catalog = summarize_volumes(({"metadata": item.metadata} for item in result.chunks), result.volumes)
+        if result.volumes:
+            manifest["volumes"] = catalog
+        manifest["volume_catalog"] = catalog
+        store.write_json(temp_dir / "manifest.json", manifest)
+        store.write_jsonl(temp_dir / "documents.jsonl", (item.to_dict() for item in result.documents))
+        store.write_jsonl(temp_dir / "chapters.jsonl", (item.to_dict() for item in result.chapters))
+        store.write_jsonl(temp_dir / "chunks.jsonl", (item.to_dict() for item in result.chunks))
+        store.write_jsonl(temp_dir / "relations.jsonl", (item.to_dict() for item in result.relations))
 
 def _write_global_index(output_dir: Path) -> None:
     corpora_root = ensure_processed_dir(output_dir) / CORPORA_DIRNAME
@@ -186,11 +161,10 @@ def _write_global_index(output_dir: Path) -> None:
         "relation_count": total_relations,
         "corpora": corpora,
     }
-    _write_json(output_dir / "manifest.json", global_manifest)
+    ArtifactStore.write_json(output_dir / "manifest.json", global_manifest)
 
 
 def _split_result_by_corpus(result: PreprocessingResult) -> dict[str, PreprocessingResult]:
-    documents_by_id = {item.doc_id: item for item in result.documents}
     chapters_by_doc: dict[str, list] = defaultdict(list)
     chunks_by_doc: dict[str, list] = defaultdict(list)
     relations_by_doc: dict[str, list] = defaultdict(list)
@@ -266,25 +240,3 @@ def _normalize_volume_records(raw_volumes, documents: list[SourceDocumentArtifac
         if records:
             return sorted(records, key=lambda item: int(item.get("volume_index", 0) or 0))
     return volume_records_from_documents(documents)
-
-
-def _write_json(path: Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def _read_jsonl(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    rows = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            if line.strip():
-                rows.append(json.loads(line))
-    return rows
-
-
-def _write_jsonl(path: Path, rows: list[dict]) -> None:
-    with path.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False))
-            handle.write("\n")

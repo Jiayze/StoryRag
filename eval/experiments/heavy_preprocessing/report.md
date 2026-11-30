@@ -42,6 +42,6 @@
 
 完整最终回归288个用例通过，结果见tests_final.log；新增验证覆盖引文归属、输入不含评测题、候选预算、语义核对拒绝、跨服务与单书共享总预算、失败记账、错误日志密钥遮蔽、消融恢复和禁用LLM后的本地流水线。静态检查通过。
 
-原始结果：baseline.json、baseline_diagnosis.json、no_semantic.json、preprocessing_ablation_summary.json、smoke.json、smoke_audit.json、lightweight_pipeline_check.json、decision.json。复现入口为scripts/evaluate_heavy_preprocessing.py：baseline/diagnose/ablate只用本地模型和重排缓存；fill-rerank受累计外发预算限制；smoke/generate使用清单中的服务。prepare会重新冻结清单，不能用它来绕过旧尝试总量。
+原始结果：baseline.json、baseline_diagnosis.json、no_semantic.json、preprocessing_ablation_summary.json、smoke.json、smoke_audit.json、lightweight_pipeline_check.json、decision.json。复现入口为eval/runners/evaluate_heavy_preprocessing.py：baseline/diagnose/ablate只用本地模型和重排缓存；fill-rerank受累计外发预算限制；smoke/generate使用清单中的服务。prepare会重新冻结清单，不能用它来绕过旧尝试总量。
 
 当前工程决策是停止新增重度索引并减少后续建库的LLM成本。现有结果仅支持上述两部语料、49题和已测试表示；不外推为所有小说、所有预处理方法或最终回答质量都不受影响。以后若发现具体漏召回问题，优先补可靠的原文证据与低成本规则，再决定是否重启某一项局部增强。

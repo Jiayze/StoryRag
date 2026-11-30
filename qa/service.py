@@ -3,9 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 from core import get_logger
+
 from .context import build_followup_context_options
 from .decomposition import answer_with_decomposition
-
 
 logger = get_logger(__name__)
 

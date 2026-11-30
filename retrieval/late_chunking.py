@@ -132,7 +132,7 @@ class LateChunkingEmbeddings:
             starts = [lo for lo, _ in offsets]
             ends = [hi for _, hi in offsets]
             spans: list[tuple[int, int, int]] = []
-            for (index, chunk), (lo, hi) in zip(members, char_spans):
+            for (index, chunk), (lo, hi) in zip(members, char_spans, strict=False):
                 token_lo = bisect_right(ends, lo)
                 token_hi = bisect_left(starts, hi)
                 if token_lo >= token_hi:
@@ -201,7 +201,7 @@ class LateChunkingEmbeddings:
                     changed = True
         if len(resolved) != len(chunks):
             raise ValueError(f"章节 {chapter.chapter_id} 的 chunk 正文去空白后位置不唯一，无法安全池化。")
-        if any(resolved[left][0] >= resolved[right][0] for left, right in zip(order, order[1:])):
+        if any(resolved[left][0] >= resolved[right][0] for left, right in zip(order, order[1:], strict=False)):
             raise ValueError(f"章节 {chapter.chapter_id} 的 chunk 顺序与正文位置不一致，无法安全池化。")
         return [resolved[index] for index in range(len(chunks))]
 

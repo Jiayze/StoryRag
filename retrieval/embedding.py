@@ -1,30 +1,30 @@
 from __future__ import annotations
 
 import time
-import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Event
 
-from openai import OpenAI
-
 from core import OperationCancelled, get_logger, raise_if_cancelled
-from core.http_headers import provider_headers
+from core.settings import get_settings
+from providers.http import openai_client
+from providers.pacing import (
+    RequestPacer as _RequestPacer,
+    backoff_seconds as _backoff_seconds,
+    is_rate_limit_error as _is_rate_limit_error,
+)
 
 from .config import (
     EMBEDDING_BATCH_SIZE,
     EMBEDDING_CONCURRENCY,
     EMBEDDING_MAX_RETRIES,
     EMBEDDING_REQUEST_TIMEOUT,
+    LATE_CHUNKING_CACHE_DIR,
+    LATE_CHUNKING_DEVICE,
     embedding_api_base,
     embedding_api_key,
-    embedding_model,
     embedding_collection_metadata,
-    LATE_CHUNKING_DEVICE,
-    LATE_CHUNKING_CACHE_DIR,
+    embedding_model,
 )
-from .pacing import RequestPacer as _RequestPacer
-from .pacing import backoff_seconds as _backoff_seconds
-from .pacing import is_rate_limit_error as _is_rate_limit_error
 
 logger = get_logger(__name__)
 
@@ -49,12 +49,7 @@ class CompatibleOpenAIEmbeddings:
         self.chunk_size = chunk_size
         # openai 客户端底层 httpx 连接池线程安全,可被多线程共享
         # default_headers:opencode 地址自动带上会话标识,其余地址附加用户自定义请求头
-        self.client = OpenAI(
-            api_key=openai_api_key,
-            base_url=openai_api_base,
-            timeout=timeout,
-            default_headers=provider_headers(openai_api_base),
-        )
+        self.client = openai_client(openai_api_key, openai_api_base, timeout)
         self.concurrency = max(1, int(concurrency))
         self.max_retries = max(1, int(max_retries))
         self.cancel_event = cancel_event
@@ -186,8 +181,8 @@ def get_embedding_model(*, cancel_event: Event | None = None, collection_metadat
             model=str(metadata["embedding_model"]),
             window_tokens=int(metadata["late_chunking_window_tokens"]),
             overlap_tokens=int(metadata["late_chunking_overlap_tokens"]),
-            device=os.getenv("RAG_LATE_CHUNKING_DEVICE", LATE_CHUNKING_DEVICE),
-            cache_dir=os.getenv("RAG_LATE_CHUNKING_CACHE_DIR", str(LATE_CHUNKING_CACHE_DIR)),
+            device=get_settings().get("RAG_LATE_CHUNKING_DEVICE", LATE_CHUNKING_DEVICE),
+            cache_dir=get_settings().get("RAG_LATE_CHUNKING_CACHE_DIR", str(LATE_CHUNKING_CACHE_DIR)),
             cancel_event=cancel_event,
         )
     if mode != "api":

@@ -29,7 +29,7 @@ echo   %PYTHON%
 echo.
 echo 请先在项目目录执行:
 echo   python -m venv .venv
-echo   .venv\Scripts\python.exe -m pip install -r requirements.txt
+echo   .venv\Scripts\python.exe -m pip install -e .
 echo.
 pause
 endlocal & exit /b 1

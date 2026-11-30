@@ -42,9 +42,10 @@ from core.config import (
     DEFAULT_RERANK_TIMEOUT,
     RERANK_CACHE_DIR,
 )
+from core.http_headers import provider_headers
+from providers.pacing import RequestPacer, backoff_seconds, is_rate_limit_error, is_retriable_status, sleep
 
 from .config import rerank_api_base, rerank_api_key
-from .pacing import RequestPacer, backoff_seconds, is_rate_limit_error, is_retriable_status, sleep
 
 logger = get_logger(__name__)
 
@@ -179,6 +180,7 @@ def _request_batch(
         "return_documents": False,
     }
     headers = {
+        **provider_headers(url),
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
         "User-Agent": "storyrag/0.1.0",

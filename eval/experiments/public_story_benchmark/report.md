@@ -46,11 +46,11 @@ CLongEval仓库有MIT许可，FairytaleQA仓库有Apache-2.0许可；原书来�
 
 ## 本地接入与评测口径
 
-准备脚本为scripts/prepare_public_story_benchmark.py，两个模式均只处理本地数据，不创建向量库，不调用模型。
+准备脚本为eval/runners/prepare_public_story_benchmark.py，两个模式均只处理本地数据，不创建向量库，不调用模型。
 
 ```powershell
-.venv/Scripts/python.exe scripts/prepare_public_story_benchmark.py --dataset clongeval
-.venv/Scripts/python.exe scripts/prepare_public_story_benchmark.py --dataset fairytale
+.venv/Scripts/python.exe eval/runners/prepare_public_story_benchmark.py --dataset clongeval
+.venv/Scripts/python.exe eval/runners/prepare_public_story_benchmark.py --dataset fairytale
 ```
 
 产物位于：

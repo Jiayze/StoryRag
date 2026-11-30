@@ -145,6 +145,7 @@ def load_corpus_text(corpus: str, char_budget: int) -> tuple[str, int, int]:
     返回 (截断后的正文, 原文总字符数, 是否发生截断)。
     """
     import chromadb
+
     from core.config import CHROMA_DB_DIR
 
     client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
@@ -166,7 +167,7 @@ def load_corpus_text(corpus: str, char_budget: int) -> tuple[str, int, int]:
 
         return (num("volume_index"), num("chapter_index"), num("chunk_index"))
 
-    pairs = sorted(zip(metas, docs), key=lambda p: sort_key(p[0]))
+    pairs = sorted(zip(metas, docs, strict=False), key=lambda p: sort_key(p[0]))
     text = "\n".join(d for _, d in pairs)
     truncated = len(text) > char_budget
     return text[:char_budget], len(text), truncated
@@ -318,10 +319,7 @@ def main() -> int:
             questions = questions[: args.limit]
 
         for mode in modes:
-            if mode == "fulltext" and args.fulltext_limit:
-                subset = questions[: args.fulltext_limit]
-            else:
-                subset = questions
+            subset = questions[:args.fulltext_limit] if mode == "fulltext" and args.fulltext_limit else questions
 
             # 续跑：读回已有结果，已完成的题不再重跑（失败题会重跑）
             existing_path = out_dir / f"{corpus}-{mode}.json"
@@ -381,7 +379,7 @@ def main() -> int:
                         else:
                             corpus_text = corpus_text_cache[corpus][0]
                             predicted = answer_fulltext(client, corpus_text, q["question"], corpus, model)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001
                         predicted = ""
 
                 elapsed = time.perf_counter() - started
@@ -436,7 +434,7 @@ def main() -> int:
     if missing:
         print(
             f"\n[警告] 有 {missing} 次调用的响应未返回 usage，这些题的 prompt token 被少算；"
-            "汇总时请用中位数而非均值（见 scripts/eval_report.py）。\n"
+            "汇总时请用中位数而非均值（见 eval/runners/eval_report.py）。\n"
         )
 
     report = build_report(all_records, model, args)
@@ -474,7 +472,7 @@ def _stats(records: list[dict]) -> dict:
 
 def build_report(all_records: dict[str, list[dict]], model: str, args) -> str:
     lines = [
-        f"# StoryRAG 端到端评测报告",
+        "# StoryRAG 端到端评测报告",
         "",
         f"- 生成模型：`{model}`",
         f"- top_k：{args.top_k}（fulltext 模式不适用）",

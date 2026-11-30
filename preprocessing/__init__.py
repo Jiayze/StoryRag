@@ -1,5 +1,5 @@
-from .pipeline import chunk_to_payload, preprocess_files
 from .enrichment import DeepSeekEnricher, build_enricher
+from .pipeline import chunk_to_payload, preprocess_files
 from .schema import (
     ChapterArtifact,
     ChunkArtifact,
