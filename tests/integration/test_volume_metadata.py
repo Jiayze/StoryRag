@@ -243,7 +243,11 @@ def test_delete_multiple_volumes_removes_every_artifact_and_continuously_renumbe
     assert (docs / "卷乙.txt").exists()
 
 
-def test_delete_removes_stale_corpus_role_index_that_references_deleted_chunks(persisted_result) -> None:
+@pytest.mark.parametrize("role_metadata", [
+    {"source_chunk_ids": ["chunk-1", "chunk-2"]},
+    {"role_index_scope": "全文", "source_chunk_ids": ["chunk-2"]},
+])
+def test_delete_removes_stale_corpus_role_index(persisted_result, role_metadata) -> None:
     corpus, result, vector_db, processed, _docs = persisted_result
     global_index = ChunkArtifact(
         chunk_id="global-role-index",
@@ -259,7 +263,7 @@ def test_delete_removes_stale_corpus_role_index_that_references_deleted_chunks(p
         char_end=0,
         text="旧汇总",
         summary="旧汇总",
-        metadata={"is_synthetic_role_index": True, "source_chunk_ids": ["chunk-1", "chunk-2"]},
+        metadata={"is_synthetic_role_index": True, **role_metadata},
     )
     result.chunks.append(global_index)
     persist_corpus_result(corpus, result, processed)
