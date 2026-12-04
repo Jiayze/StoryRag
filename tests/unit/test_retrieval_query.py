@@ -31,6 +31,27 @@ def test_street_address_stays_a_location(monkeypatch) -> None:
     assert not _looks_like_high_confidence_person("女贞路")
 
 
+def test_character_extraction_from_different_naming_traditions() -> None:
+    from preprocessing.extractors import _build_entity_lexicon, _extract_persons
+
+    text = "林黛玉说：等一等。欧阳修问：谁来了？藤原千花说：我在这里。八奈见杏菜答道：我也是。莱因哈特·冯·罗严克拉姆。老林走了。"
+    lexicon = _build_entity_lexicon(text, [{"alias": "老林", "canonical": "林黛玉"}])
+
+    assert {"林黛玉", "欧阳修", "藤原千花", "八奈见杏菜", "莱因哈特·冯·罗严克拉姆"} <= set(_extract_persons(text, lexicon))
+    assert _extract_persons("老林说：明天见。", lexicon) == ["林黛玉"]
+    assert _extract_persons("藤原千花从窗旁走过。", lexicon) == ["藤原千花"]
+
+
+def test_repeated_narrative_context_identifies_a_name_without_dialogue() -> None:
+    from preprocessing.extractors import _build_entity_lexicon, _extract_persons
+
+    text = "刘景明走进大厅。刘景明坐下喝茶。王家人走出大门。"
+    lexicon = _build_entity_lexicon(text)
+
+    assert _extract_persons("大门外只有刘景明。", lexicon) == ["刘景明"]
+    assert "王家人" not in lexicon.persons
+
+
 def test_filter_locator_keywords_keeps_short_known_entities() -> None:
     filtered = _filter_locator_keywords(
         ["月之桥", "星钥", "碎词", "第几章"],

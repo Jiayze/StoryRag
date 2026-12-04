@@ -35,9 +35,26 @@ from preprocessing.pipeline import (
     _load_text,
     _split_into_chapters,
     _split_text,
+    preprocess_files,
 )
 from retrieval.query import analyze_query
 from retrieval.ranking import merge_adjacent_texts
+
+
+def test_relation_resolves_a_user_alias_without_rewriting_evidence(tmp_path) -> None:
+    path = tmp_path / "测试库" / "卷一.txt"
+    path.parent.mkdir()
+    path.write_text("第一章 初遇\n藤原千花说：等一等。老林和藤原千花是朋友。", encoding="utf-8")
+
+    result = preprocess_files(
+        [path], base_dir=tmp_path, use_llm_enrichment=False,
+        aliases_by_corpus={"测试库": [{"alias": "老林", "canonical": "林黛玉"}]},
+    )
+
+    relation = next(relation for relation in result.relations if relation.relation_type == "friend")
+    assert {relation.person_a, relation.person_b} == {"林黛玉", "藤原千花"}
+    evidence = next(chunk for chunk in result.chunks if chunk.chunk_id in relation.evidence_chunk_ids)
+    assert "老林和藤原千花是朋友" in evidence.text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"

@@ -22,7 +22,9 @@ from langchain_core.documents import Document
 import app_services
 import retrieval.config as retrieval_config
 from core import OperationCancelled
+from knowledge_base import service
 from knowledge_base.service import _remove_directory_with_retry
+from preprocessing.storage import load_corpus_result, save_aliases
 from retrieval import vectorstore
 
 COLLECTION = retrieval_config.CHROMA_COLLECTION_NAME
@@ -52,6 +54,67 @@ def _build_index(chroma_dir, *, close: bool = True) -> None:
 def _assert_removable(path) -> None:
     """能删掉整个库目录 == 没有任何客户端还持有它。"""
     shutil.rmtree(path)
+
+
+def test_full_and_incremental_build_keep_the_same_role_index_and_storage(tmp_path, monkeypatch) -> None:
+    corpus_name = "测试库"
+    docs = tmp_path / "docs"
+    processed = tmp_path / "processed"
+    chroma = tmp_path / "chroma_db"
+    corpus = docs / corpus_name
+    corpus.mkdir(parents=True)
+    first = corpus / "卷一.txt"
+    second = corpus / "卷二.txt"
+    first.write_bytes("第一章 初遇\r\n  老林说：Ｆ１见。\r\n\r\n".encode("gb18030"))
+    second.write_text("第二章 回声\n藤原千花说：我回来了。", encoding="utf-8")
+    save_aliases({corpus_name: [{"alias": "老林", "canonical": "林黛玉"}]}, processed)
+
+    for module in (service, app_services):
+        monkeypatch.setattr(module, "DOC_DIR", docs)
+        monkeypatch.setattr(module, "PROCESSED_DIR", processed)
+    for module in (service, vectorstore):
+        monkeypatch.setattr(module, "get_embedding_model", lambda **_kwargs: _DummyEmbeddings())
+    monkeypatch.setenv("RAG_EMBEDDING_MODE", "api")
+
+    def read_current(db):
+        try:
+            state = load_corpus_result(corpus_name, processed)
+            assert state is not None
+            assert {chunk.chunk_id for chunk in state.chunks} == set(db.get(include=[])["ids"])
+            return state
+        finally:
+            vectorstore.close_vector_db(db)
+
+    def role_indexes(state):
+        return {
+            chunk.metadata["role_index_scope"]: (chunk.chunk_id, chunk.text, chunk.metadata["source_chunk_ids"])
+            for chunk in state.chunks if chunk.metadata.get("is_synthetic_role_index")
+        }
+
+    db, _ = service.build_corpus_vector_db(corpus_name, db_path=str(chroma), use_llm_enrichment=False)
+    full = read_current(db)
+    assert full.pipeline_version == "heavy-preprocess-v8"
+    assert set(role_indexes(full)) == {"全文", "卷一", "卷二"}
+    assert "林黛玉" in role_indexes(full)["卷一"][1]
+    assert app_services.preview_incremental_update([first], corpus_name=corpus_name)["skipped_files"] == 1
+
+    db, _, stats = service.update_corpus_vector_db_incremental(
+        corpus_name, file_paths=[first], db_path=str(chroma), use_llm_enrichment=False,
+    )
+    assert role_indexes(read_current(db)) == role_indexes(full)
+    assert stats["skipped_files"] == 1
+
+    first.write_text("第一章 初遇\n欧阳修说：城门口见。", encoding="utf-8")
+    db, _, stats = service.update_corpus_vector_db_incremental(
+        corpus_name, file_paths=[first], db_path=str(chroma), use_llm_enrichment=False,
+    )
+    incremented = read_current(db)
+    assert stats["updated_files"] == 1
+    assert "欧阳修" in role_indexes(incremented)["全文"][1]
+    assert role_indexes(incremented)["卷二"] == role_indexes(full)["卷二"]
+
+    db, _ = service.build_corpus_vector_db(corpus_name, db_path=str(chroma), use_llm_enrichment=False)
+    assert role_indexes(read_current(db)) == role_indexes(incremented)
 
 
 def test_reading_collection_info_releases_the_database(tmp_path) -> None:

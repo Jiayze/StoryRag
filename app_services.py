@@ -205,8 +205,8 @@ def update_corpus_incrementally(
 
 
 def preview_incremental_update(file_paths: list[str | Path], *, corpus_name: str) -> dict[str, Any]:
-    from knowledge_base.service import _quick_load_text
     from preprocessing import load_corpus_result
+    from preprocessing.loader import quick_text_signature
 
     ensure_doc_dir(DOC_DIR)
     existing = load_corpus_result(corpus_name, PROCESSED_DIR)
@@ -222,7 +222,7 @@ def preview_incremental_update(file_paths: list[str | Path], *, corpus_name: str
         source_path = Path(source).resolve()
         if not source_path.is_file():
             continue
-        loaded = _quick_load_text(source_path, source_path.parent)
+        loaded = quick_text_signature(source_path, source_path.parent)
         existing_doc = existing_by_name.get(source_path.name)
         if existing_doc is None:
             added += 1

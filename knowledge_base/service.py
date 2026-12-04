@@ -15,9 +15,7 @@ from langchain_core.documents import Document
 
 from core import get_logger, raise_if_cancelled
 from core.config import DOC_DIR
-from core.text import sha1_hex as _sha1_hex, stable_id
 from preprocessing import (
-    ChunkArtifact,
     PreprocessingResult,
     chunk_to_payload,
     ensure_processed_dir,
@@ -26,6 +24,8 @@ from preprocessing import (
     persist_preprocessing_result,
     preprocess_files,
 )
+from preprocessing.loader import quick_text_signature as _quick_load_text
+from preprocessing.role_index import rebuild_role_indexes
 from preprocessing.storage import (
     PROCESSED_DIR,
     corpus_processed_dir,
@@ -81,6 +81,14 @@ def list_available_corpora() -> list[str]:
     return names
 
 
+def _load_preprocessing_aliases() -> dict[str, list[dict[str, str]]]:
+    try:
+        return load_aliases(PROCESSED_DIR)
+    except (OSError, ValueError):
+        logger.warning("无法读取预处理别名表，将使用正文抽取人名。", exc_info=True)
+        return {}
+
+
 def build_vector_db_from_files(
     file_paths: list[Path],
     db_path: str = CHROMA_DB_DIR,
@@ -100,6 +108,7 @@ def build_vector_db_from_files(
     result = preprocess_files(
         normalized_paths,
         base_dir=doc_dir,
+        aliases_by_corpus=_load_preprocessing_aliases(),
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
         progress_callback=progress_callback,
@@ -147,6 +156,7 @@ def build_corpus_vector_db(
     result = preprocess_files(
         normalized_paths,
         base_dir=doc_dir,
+        aliases_by_corpus=_load_preprocessing_aliases(),
         volume_metadata_by_relative_path=_full_rebuild_volume_plan(existing_volume_state, normalized_paths, doc_dir),
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
@@ -233,6 +243,7 @@ def update_corpus_vector_db_incremental(
         result = preprocess_files(
             changed_paths,
             base_dir=doc_dir,
+            aliases_by_corpus=_load_preprocessing_aliases(),
             volume_metadata_by_relative_path=_incremental_volume_plan(existing, changed_paths, doc_dir),
             use_llm_enrichment=use_llm_enrichment,
             llm_model=llm_model,
@@ -240,6 +251,7 @@ def update_corpus_vector_db_incremental(
             progress_start=12,
             progress_end=78,
             cancel_event=cancel_event,
+            include_role_indexes=False,
         )
         if not result.chunks:
             raise ValueError("No valid text chunks were generated from the selected files.")
@@ -264,7 +276,7 @@ def update_corpus_vector_db_incremental(
             changed_doc_ids=changed_doc_ids,
         )
         _apply_volume_plan(merged_result, _merged_volume_plan(existing, result, replaced_doc_ids))
-        merged_result = _rebuild_corpus_role_index_from_existing(corpus_name, merged_result)
+        rebuild_role_indexes(merged_result, cancel_event=cancel_event)
         documents = [
             artifact_to_document(chunk)
             for chunk in merged_result.chunks
@@ -283,7 +295,7 @@ def update_corpus_vector_db_incremental(
         ensure_processed_dir(PROCESSED_DIR)
         _emit_progress(progress_callback, 97, "正在保存增量结果")
         persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
-        added_files = sum(1 for document in result.documents if document.doc_id not in replaced_doc_ids)
+        added_files = sum(1 for document in result.documents if document.relative_path not in existing_by_relative)
         updated_files = len(result.documents) - added_files
         _emit_progress(progress_callback, 100, "增量更新完成")
     except BaseException:
@@ -334,29 +346,6 @@ def _emit_progress(
         progress_callback(max(0, min(100, int(percent))), message)
     except Exception:
         logger.debug("Progress callback failed.", exc_info=True)
-
-
-def _quick_load_text(path: Path, base_dir: Path) -> dict[str, str]:
-    encodings = ("utf-8-sig", "utf-8", "gb18030", "gbk")
-    raw_text = None
-    for encoding in encodings:
-        try:
-            raw_text = path.read_text(encoding=encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    if raw_text is None:
-        raw_text = path.read_text(encoding="utf-8", errors="ignore")
-    normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
-    try:
-        relative_path = str(path.relative_to(base_dir)).replace("\\", "/")
-    except Exception:
-        relative_path = path.name
-    return {
-        "relative_path": relative_path,
-        "normalized_sha1": _sha1_hex(normalized),
-        "char_count": str(len(normalized)),
-    }
 
 
 def _full_rebuild_volume_plan(
@@ -695,7 +684,10 @@ def _remove_volume_documents(
         and str(item.metadata.get("volume_id") or "") not in deleted_volume_ids
         and not (
             item.metadata.get("is_synthetic_role_index")
-            and deleted_chunk_ids.intersection(str(chunk_id) for chunk_id in item.metadata.get("source_chunk_ids", []) or [])
+            and (
+                (deleted_doc_ids and item.metadata.get("role_index_scope") == "全文")
+                or deleted_chunk_ids.intersection(str(chunk_id) for chunk_id in item.metadata.get("source_chunk_ids", []) or [])
+            )
         )
     ]
     result.volumes = [
@@ -833,119 +825,6 @@ def _remove_explicit_document_aliases(
         kept.append(item)
     aliases[corpus_name] = kept
     save_aliases(aliases, PROCESSED_DIR)
-
-
-def _rebuild_corpus_role_index_from_existing(corpus_name: str, result: PreprocessingResult) -> PreprocessingResult:
-    source_chunks = [chunk for chunk in result.chunks if not chunk.metadata.get("is_synthetic_role_index")]
-    if not source_chunks:
-        return result
-    max_index = max((chunk.chunk_index for chunk in source_chunks), default=0) + 1
-    role_chunks: list[ChunkArtifact] = []
-    role_chunks.append(_make_role_index_chunk(corpus_name, "全文", None, None, source_chunks, max_index))
-    max_index += 1
-    by_volume: dict[tuple[str, str, int], list[ChunkArtifact]] = {}
-    for chunk in source_chunks:
-        label = str(chunk.metadata.get("volume_label") or "").strip()
-        volume_id = str(chunk.metadata.get("volume_id") or "").strip()
-        index = chunk.metadata.get("volume_index")
-        if not label or not volume_id or index is None:
-            continue
-        try:
-            key = (volume_id, label, int(index))
-        except Exception:
-            continue
-        by_volume.setdefault(key, []).append(chunk)
-    for (volume_id, label, index), chunks in sorted(by_volume.items(), key=lambda item: item[0][2]):
-        role_chunks.append(_make_role_index_chunk(corpus_name, label, index, volume_id, chunks, max_index))
-        max_index += 1
-    result.chunks = source_chunks + [chunk for chunk in role_chunks if chunk is not None]
-    return result
-
-
-def _make_role_index_chunk(
-    corpus_name: str,
-    scope_label: str,
-    volume_index: int | None,
-    volume_id: str | None,
-    source_chunks: list[ChunkArtifact],
-    chunk_index: int,
-) -> ChunkArtifact:
-    person_counter: dict[str, int] = {}
-    relationship_counter: dict[str, int] = {}
-    female_counter: dict[str, int] = {}
-    male_counter: dict[str, int] = {}
-    for chunk in source_chunks:
-        for person in chunk.metadata.get("persons", []) or []:
-            person_counter[str(person)] = person_counter.get(str(person), 0) + 1
-        for relationship in chunk.metadata.get("relations", []) or chunk.metadata.get("important_relationships", []) or []:
-            relationship_counter[str(relationship)] = relationship_counter.get(str(relationship), 0) + 1
-        for person in chunk.metadata.get("female_characters", []) or []:
-            female_counter[str(person)] = female_counter.get(str(person), 0) + 1
-        for person in chunk.metadata.get("male_characters", []) or []:
-            male_counter[str(person)] = male_counter.get(str(person), 0) + 1
-    major = [name for name, _ in sorted(person_counter.items(), key=lambda item: item[1], reverse=True)[:16]]
-    relationships = [name for name, _ in sorted(relationship_counter.items(), key=lambda item: item[1], reverse=True)[:12]]
-    female = [name for name, _ in sorted(female_counter.items(), key=lambda item: item[1], reverse=True)[:10]]
-    male = [name for name, _ in sorted(male_counter.items(), key=lambda item: item[1], reverse=True)[:10]]
-    title = "角色总表" if volume_index is None else f"{scope_label}角色总表"
-    text = "\n".join(
-        part
-        for part in [
-            f"【{scope_label}角色总表】",
-            f"主要角色：{'、'.join(major) if major else '暂无'}",
-            f"女性角色：{'、'.join(female) if female else '暂无'}",
-            f"男性角色：{'、'.join(male) if male else '暂无'}",
-            f"重要关系：{'；'.join(relationships) if relationships else '暂无'}",
-            "质量标记：基于已有 chunk metadata 汇总生成。",
-        ]
-        if part
-    )
-    doc_id = stable_id("doc", corpus_name, "synthetic-role-index", separator="\x1f")
-    chapter_id = stable_id("chapter", doc_id, scope_label, "角色总表", separator="\x1f")
-    chunk_id = stable_id("chunk", doc_id, chapter_id, "role_index", scope_label, _sha1_hex(text), separator="\x1f")
-    metadata: dict[str, Any] = {
-        "persons": major[:12],
-        "chapter_persons": major[:12],
-        "keywords": ["角色总表", "人物关系", *major[:8]],
-        "chapter_keywords": ["角色总表", "人物关系", *major[:8]],
-        "locations": [],
-        "events": [],
-        "objects": [],
-        "aliases": [],
-        "chapter_locations": [],
-        "chapter_events": [],
-        "chapter_objects": [],
-        "chapter_aliases": [],
-        "relative_path": f"{corpus_name}/__role_index__",
-        "is_synthetic_role_index": True,
-        "role_index_scope": scope_label,
-        "female_characters": female,
-        "male_characters": male,
-        "important_relationships": relationships,
-        "source_chunk_ids": [chunk.chunk_id for chunk in source_chunks[:24]],
-        "role_index_quality": "metadata_summary",
-    }
-    if volume_index is not None:
-        metadata["volume_label"] = scope_label
-        metadata["volume_index"] = volume_index
-        metadata["volume_id"] = volume_id
-    return ChunkArtifact(
-        chunk_id=chunk_id,
-        doc_id=doc_id,
-        chapter_id=chapter_id,
-        source_path=f"{corpus_name}/__role_index__",
-        doc_name="角色总表",
-        corpus_name=corpus_name,
-        chapter_title=title,
-        chapter_index=-1,
-        chunk_index=chunk_index,
-        char_start=0,
-        char_end=0,
-        text=text,
-        summary=text,
-        keywords=metadata["keywords"],
-        metadata=metadata,
-    )
 
 
 def _chunk_ids_for_docs(result: PreprocessingResult | None, doc_ids: set[str]) -> list[str]:

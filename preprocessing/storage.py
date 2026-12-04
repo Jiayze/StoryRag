@@ -166,13 +166,18 @@ def _write_global_index(output_dir: Path) -> None:
 
 def _split_result_by_corpus(result: PreprocessingResult) -> dict[str, PreprocessingResult]:
     chapters_by_doc: dict[str, list] = defaultdict(list)
-    chunks_by_doc: dict[str, list] = defaultdict(list)
+    chunks_by_corpus: dict[str, list[ChunkArtifact]] = defaultdict(list)
     relations_by_doc: dict[str, list] = defaultdict(list)
+    corpus_by_doc = {document.doc_id: document.corpus_name for document in result.documents}
 
     for chapter in result.chapters:
         chapters_by_doc[chapter.doc_id].append(chapter)
     for chunk in result.chunks:
-        chunks_by_doc[chunk.doc_id].append(chunk)
+        corpus = corpus_by_doc.get(chunk.doc_id)
+        if corpus is None and chunk.metadata.get("is_synthetic_role_index"):
+            corpus = chunk.corpus_name
+        if corpus is not None:
+            chunks_by_corpus[corpus].append(chunk)
     for relation in result.relations:
         relations_by_doc[relation.doc_id].append(relation)
 
@@ -188,7 +193,7 @@ def _split_result_by_corpus(result: PreprocessingResult) -> dict[str, Preprocess
             generated_at=result.generated_at,
             documents=documents,
             chapters=[chapter for doc_id in doc_ids for chapter in chapters_by_doc.get(doc_id, [])],
-            chunks=[chunk for doc_id in doc_ids for chunk in chunks_by_doc.get(doc_id, [])],
+            chunks=chunks_by_corpus[corpus_name],
             relations=[relation for doc_id in doc_ids for relation in relations_by_doc.get(doc_id, [])],
             volumes=[
                 dict(volume)
