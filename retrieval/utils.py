@@ -5,6 +5,8 @@ import re
 
 from langchain_core.documents import Document
 
+from core.text import normalize_name_dots
+
 
 def char_grams(text: str, n: int) -> set[str]:
     if len(text) < n:
@@ -13,7 +15,7 @@ def char_grams(text: str, n: int) -> set[str]:
 
 
 def normalize_for_lexical(text: str) -> str:
-    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9·]+", "", text).lower()
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9·]+", "", normalize_name_dots(text)).lower()
 
 
 def too_similar(left: str, right: str) -> bool:

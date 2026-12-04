@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -12,16 +11,7 @@ from typing import Any
 
 from openai import OpenAI
 
-from env_loader import load_project_env
 from core import OperationCancelled, get_logger, raise_if_cancelled
-from core.http_headers import provider_headers
-from llm.client import (
-    deepseek_api_base,
-    deepseek_api_key,
-    deepseek_model,
-    deepseek_request_timeout,
-    normalize_deepseek_model,
-)
 from core.config import (
     DEEPSEEK_CHAPTER_CHAR_LIMIT,
     DEEPSEEK_CHUNK_CHAR_LIMIT,
@@ -31,9 +21,15 @@ from core.config import (
     PREPROCESS_MAX_RETRIES,
     preprocess_fallback_enabled,
 )
-
-
-load_project_env()
+from core.settings import get_settings
+from providers.chat import (
+    deepseek_api_base,
+    deepseek_api_key,
+    deepseek_model,
+    deepseek_request_timeout,
+    normalize_deepseek_model,
+)
+from providers.http import openai_client
 
 logger = get_logger(__name__)
 
@@ -48,7 +44,7 @@ RELATION_TYPES = ("family", "friend", "enemy", "mentor", "helper")
 
 def deepseek_preprocess_model() -> str:
     """实时读取预处理模型名;未配置时回退到默认 DeepSeek 模型。"""
-    return (os.getenv("RAG_PREPROCESS_DEEPSEEK_MODEL") or "").strip() or deepseek_model()
+    return (get_settings().get("RAG_PREPROCESS_DEEPSEEK_MODEL") or "").strip() or deepseek_model()
 
 
 @dataclass(slots=True)
@@ -189,13 +185,7 @@ class DeepSeekEnricher:
     def _client_instance(self) -> OpenAI:
         with self._lock:
             if self._client is None:
-                base_url = deepseek_api_base()
-                self._client = OpenAI(
-                    api_key=deepseek_api_key(),
-                    base_url=base_url,
-                    timeout=deepseek_request_timeout(),
-                    default_headers=provider_headers(base_url),
-                )
+                self._client = openai_client(deepseek_api_key(), deepseek_api_base(), deepseek_request_timeout())
             return self._client
 
     def _chat_json_with_retry(

@@ -1,14 +1,25 @@
 import os
+import sys
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parent
+PORTABLE_MARKER = "portable.flag"
 
 
-def load_project_env(filename: str = ".env", *, base_dir: Path | None = None) -> None:
-    env_path = (base_dir or PROJECT_ROOT) / filename
+def application_data_root() -> Path:
+    if not getattr(sys, "frozen", False):
+        return PROJECT_ROOT
+    install_dir = Path(sys.executable).resolve().parent
+    if (install_dir / PORTABLE_MARKER).is_file():
+        return install_dir / "data"
+    local_app_data = os.getenv("LOCALAPPDATA")
+    return (Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local") / "StoryRAG"
+
+
+def read_env_file(env_path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
     if not env_path.exists():
-        return
+        return values
 
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -19,12 +30,19 @@ def load_project_env(filename: str = ".env", *, base_dir: Path | None = None) ->
         key = key.strip()
         value = value.strip().strip('"').strip("'")
         if key:
-            os.environ.setdefault(key, value)
+            values.setdefault(key, value)
+    return values
+
+
+def load_project_env(filename: str = ".env", *, base_dir: Path | None = None) -> None:
+    """Explicit compatibility entry point for standalone evaluation scripts."""
+    for key, value in read_env_file((base_dir or application_data_root()) / filename).items():
+        os.environ.setdefault(key, value)
 
 
 def resolve_project_path(value: str | Path | None, default: str | Path) -> Path:
     raw_value = default if value is None or str(value).strip() == "" else value
     path = Path(raw_value)
     if not path.is_absolute():
-        path = PROJECT_ROOT / path
+        path = application_data_root() / path
     return path.resolve()

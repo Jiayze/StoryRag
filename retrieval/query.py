@@ -6,9 +6,13 @@ from collections import defaultdict
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
+from threading import Event
 
-from core import get_logger
+from core import get_logger, raise_if_cancelled
+from core.text import DOTTED_NAME_BODY, NAME_DOTS, normalize_name_dots
+from storage.artifact_store import CORPORA_DIRNAME, sanitize_corpus_name
 
+from .aliases import alias_pairs_for_query, relevant_alias_entries
 from .config import (
     BGE_QUERY_PREFIX,
     CHUNKS_PATH,
@@ -20,25 +24,24 @@ from .config import (
     PERSON_NAME_BLACKLIST,
     PERSON_QUERY_NOISE,
     PERSON_TITLE_SUFFIXES,
+    PROCESSED_DIR,
     QUERY_PERSON_STOPWORDS,
     QUESTION_PHRASES,
     RELATION_INTENT_PATTERNS,
     RELATION_QUERY_HINTS,
     RELATIONS_PATH,
     STOP_KEYWORDS,
-    PROCESSED_DIR,
 )
-from .aliases import alias_pairs_for_query, relevant_alias_entries
 from .models import QueryPlan, QuerySubQuestion
 from .query_enrichment import build_query_enricher
 from .utils import normalize_for_lexical
-from preprocessing.storage import CORPORA_DIRNAME, sanitize_corpus_name
-
 
 logger = get_logger(__name__)
 
 
-QUERY_TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fffA-Za-z0-9路]+")
+QUERY_TOKEN_PATTERN = re.compile(rf"[\u4e00-\u9fffA-Za-z0-9{NAME_DOTS}]+")
+DOTTED_NAME_PATTERN = re.compile(DOTTED_NAME_BODY)
+STREET_ADDRESS_PATTERN = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+(?:路|街|巷)[0-9]+号")
 ENGLISH_NAME_PATTERN = re.compile(r"[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?")
 CHINESE_PERSON_PATTERN = re.compile(r"[\u4e00-\u9fff]{2,4}")
 VOLUME_PATTERN = re.compile(r"第\s*([0-9零〇一二两三四五六七八九十百]+)\s*([卷册部])")
@@ -104,7 +107,9 @@ def analyze_query(
     model: str | None = None,
     corpus_names: list[str] | None = None,
     use_llm_enrichment: bool | None = None,
+    cancel_event: Event | None = None,
 ) -> QueryPlan:
+    raise_if_cancelled(cancel_event)
     query = query.strip()
     relevant_aliases = relevant_alias_entries(query, corpus_names or [])
     alias_terms = [(item["alias"], item["canonical"]) for item in relevant_aliases]
@@ -154,8 +159,10 @@ def analyze_query(
         "target_volume": target_volume,
         "user_alias_hints": relevant_aliases,
     }
+    raise_if_cancelled(cancel_event)
     query_enricher = build_query_enricher(enabled=use_llm_enrichment, model=model)
     enriched = query_enricher.enrich_query(query=query, heuristic_payload=heuristic_payload) if query_enricher else None
+    raise_if_cancelled(cancel_event)
 
     if enriched and enriched.used_llm:
         if _is_useful_llm_text(enriched.core_question):
@@ -360,12 +367,7 @@ def looks_like_query_person_name(text: str) -> bool:
         return False
     if ENGLISH_NAME_PATTERN.fullmatch(cleaned):
         return True
-    if re.fullmatch(r"[\u4e00-\u9fff路]{2,8}", cleaned) is None:
-        return False
-    if "路" in cleaned:
-        parts = [part for part in cleaned.split("路") if part]
-        return bool(parts) and all(1 <= len(part) <= 4 for part in parts)
-    return len(cleaned) <= 4
+    return bool(DOTTED_NAME_PATTERN.fullmatch(cleaned) or CHINESE_PERSON_PATTERN.fullmatch(cleaned))
 
 
 def strip_person_title(text: str) -> str:
@@ -485,9 +487,7 @@ def _detect_query_modes(query: str, persons: list[str], relation_intents: tuple[
         modes.append("chapter_locator")
     if any(marker in query for marker in causal_markers):
         modes.append("causal")
-    if relation_intents or any(normalize_for_lexical(hint) in normalized_query for hint in RELATION_QUERY_HINTS):
-        modes.append("relation")
-    elif len(persons) >= 2 and "关系" in query:
+    if relation_intents or any(normalize_for_lexical(hint) in normalized_query for hint in RELATION_QUERY_HINTS) or len(persons) >= 2 and "关系" in query:
         modes.append("relation")
     if _is_character_list_query(query):
         modes.append("character_list")
@@ -539,16 +539,19 @@ def _extract_query_persons(
 ) -> list[str]:
     candidates: list[str] = []
     seen: set[str] = set()
+    normalized_query = normalize_name_dots(query)
 
     for name in known_names if known_names is not None else load_known_person_names():
-        if name in query and name not in seen:
-            seen.add(name)
+        normalized_name = normalize_name_dots(name)
+        if normalized_name in normalized_query and normalized_name not in seen:
+            seen.add(normalized_name)
             candidates.append(name)
             if len(candidates) >= max_items:
                 return candidates
             stripped = strip_person_title(name)
-            if stripped != name and stripped in query and stripped not in seen:
-                seen.add(stripped)
+            normalized_stripped = normalize_name_dots(stripped)
+            if stripped != name and normalized_stripped in normalized_query and normalized_stripped not in seen:
+                seen.add(normalized_stripped)
                 candidates.append(stripped)
                 if len(candidates) >= max_items:
                     return candidates
@@ -567,16 +570,18 @@ def _extract_query_persons(
         normalized_part = _strip_question_phrases(part)
         if not normalized_part:
             continue
-        for match in CHINESE_PERSON_PATTERN.findall(normalized_part):
-            cleaned = strip_person_title(match)
-            if cleaned in seen:
+        for token in QUERY_TOKEN_PATTERN.findall(normalized_part):
+            if STREET_ADDRESS_PATTERN.match(token):
                 continue
-            if not looks_like_query_person_name(cleaned):
-                continue
-            seen.add(cleaned)
-            candidates.append(cleaned)
-            if len(candidates) >= max_items:
-                return candidates
+            names = [token] if any(dot in token for dot in NAME_DOTS) else CHINESE_PERSON_PATTERN.findall(token)
+            for name in names:
+                cleaned = normalize_name_dots(strip_person_title(name))
+                if cleaned in seen or not looks_like_query_person_name(cleaned):
+                    continue
+                seen.add(cleaned)
+                candidates.append(cleaned)
+                if len(candidates) >= max_items:
+                    return candidates
 
     return candidates
 
@@ -588,7 +593,10 @@ def _extract_query_locations(query: str, max_items: int = 4) -> list[str]:
         cleaned = _strip_question_phrases(token.strip())
         if not cleaned:
             continue
-        if not any(cleaned.endswith(suffix) for suffix in LOCATION_SUFFIXES):
+        address = STREET_ADDRESS_PATTERN.match(cleaned)
+        if address:
+            cleaned = address.group()
+        elif not any(cleaned.endswith(suffix) for suffix in LOCATION_SUFFIXES):
             continue
         if cleaned in seen:
             continue
@@ -950,9 +958,7 @@ def _is_useful_llm_text(text: str) -> bool:
     normalized = normalize_for_lexical(cleaned)
     if not normalized:
         return False
-    if normalized in {"unknown", "none", "null", "na"}:
-        return False
-    return True
+    return normalized not in {"unknown", "none", "null", "na"}
 
 
 def _fallback_premise_claims(query: str) -> list[str]:

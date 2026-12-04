@@ -17,7 +17,7 @@ cross-encoder 恰好相反:它把 (query, chunk) 拼在一起过一遍注意力,
    不会被调,检索行为与历史评测逐位一致。
 2. **只重排 top-N**:cross-encoder 是 O(N) 前向,候选可能是多路并集的上千条。
    调用方按融合分截取前 N 名(``RAG_RERANK_TOP_N``)再送进来。
-3. **永不抛异常**:任何网络/鉴权/余额问题都退化为"该位置得 None",由调用方决定
+3. **失败降级**:任何网络/鉴权/余额问题都退化为"该位置得 None",由调用方决定
    不加分。**重排挂了不能把检索整条拖死**。
 4. **结果缓存**:按 ``(model, query, document)`` 三级哈希落盘。重排分是
    (query, doc) **逐对独立**的(不像 BM25 依赖全库统计量),所以单条缓存可复用;
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import httpx
 
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from core.config import (
     DEFAULT_RERANK_BATCH,
     DEFAULT_RERANK_CACHE,
@@ -42,9 +42,10 @@ from core.config import (
     DEFAULT_RERANK_TIMEOUT,
     RERANK_CACHE_DIR,
 )
+from core.http_headers import provider_headers
+from providers.pacing import RequestPacer, backoff_seconds, is_rate_limit_error, is_retriable_status, sleep
 
 from .config import rerank_api_base, rerank_api_key
-from .pacing import RequestPacer, backoff_seconds, is_rate_limit_error, is_retriable_status, sleep
 
 logger = get_logger(__name__)
 
@@ -158,6 +159,7 @@ def _request_batch(
     model: str,
     timeout: float,
     max_retries: int = DEFAULT_RERANK_MAX_RETRIES,
+    cancel_event: threading.Event | None = None,
 ) -> list[float | None]:
     """一次 HTTP 调用(带重试);彻底失败返回全 None(不抛)。
 
@@ -179,22 +181,27 @@ def _request_batch(
         "return_documents": False,
     }
     headers = {
+        **provider_headers(url),
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
         "User-Agent": "storyrag/0.1.0",
     }
 
     for attempt in range(1, max(1, max_retries) + 1):
-        _PACER.acquire()
+        raise_if_cancelled(cancel_event)
+        _PACER.acquire(cancel_event)
+        raise_if_cancelled(cancel_event)
         _bump("requests")
         response: httpx.Response | None = None
         failure: str | None = None
         try:
             response = _client().post(url, json=body, headers=headers, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 — 网络层任何问题都降级
+            raise_if_cancelled(cancel_event)
             failure = f"{exc.__class__.__name__}"
             rate_limited = is_rate_limit_error(exc)
         else:
+            raise_if_cancelled(cancel_event)
             if response.status_code == 200:
                 _PACER.on_success()
                 try:
@@ -224,7 +231,7 @@ def _request_batch(
         _bump("retries")
         logger.warning("重排请求失败(第 %d/%d 次):%s;%.1fs 后重试",
                        attempt, max_retries, failure, wait_s)
-        sleep(wait_s)
+        sleep(wait_s, cancel_event)
 
     return [None] * len(documents)
 
@@ -258,12 +265,14 @@ def rerank_documents(
     timeout: float | None = None,
     batch_size: int | None = None,
     use_cache: bool | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[float | None]:
     """给 ``documents`` 里每条按与 ``query`` 的相关性打分。
 
     返回与输入**等长**的列表,元素是 [0,1] 的分数或 None(该条没拿到分)。
-    本函数不抛异常 —— 重排是"锦上添花"的第六路,挂了就静默降级。
+    重排请求失败时降级，调用方取消时抛出 OperationCancelled。
     """
+    raise_if_cancelled(cancel_event)
     if not documents:
         return []
 
@@ -285,13 +294,14 @@ def rerank_documents(
     for start in range(0, len(pending), batch_size):
         chunk_indexes = pending[start : start + batch_size]
         texts = [documents[index] for index in chunk_indexes]
-        batch_scores = _request_batch(query, texts, model=model, timeout=timeout)
+        batch_scores = _request_batch(query, texts, model=model, timeout=timeout, cancel_event=cancel_event)
         for offset, index in enumerate(chunk_indexes):
             score = batch_scores[offset]
             scores[index] = score
             if score is not None and use_cache:
                 _write_cache(_cache_path(model, query, documents[index]), score)
 
+    raise_if_cancelled(cancel_event)
     return scores
 
 

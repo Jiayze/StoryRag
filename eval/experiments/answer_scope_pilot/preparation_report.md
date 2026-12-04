@@ -15,7 +15,7 @@
 
 两部书正文忽略空白后均能在所属章节定位，但旧char_start/end精确对应正文的比例为2/390、0/543；这是坐标口径差异，不能说正文损坏。正式SQLite前后指纹相同，未重建或迁移。
 
-详细证据见runtime_audit.md、runtime_audit.json和scripts/audit_answer_scope_baseline.py。未测这些差异对正式端到端效果的实际幅度。
+详细证据见runtime_audit.md、runtime_audit.json和eval/runners/audit_answer_scope_baseline.py。未测这些差异对正式端到端效果的实际幅度。
 
 ## 冻结题目与公平对照
 
@@ -53,6 +53,6 @@
 
 凭证残留扫描通过；正式SQLite指纹保持一致；无新Git提交。早期冻结草稿保存在prepared_draft_v1.json、prepared_draft_v2.json，未发生服务调用，最终仅prepared.json作为允许输入。
 
-脚本：scripts/evaluate_answer_scope_pilot.py，阶段freeze、verify、development、answers、blind。已有prepared不能随意覆盖；调用账本不能通过切换阶段重置。生成后盲化导出隐藏版本名称，并保留版本映射供评分完成后解盲。代理复核仍不等于独立人工盲测。
+脚本：eval/runners/evaluate_answer_scope_pilot.py，阶段freeze、verify、development、answers、blind。已有prepared不能随意覆盖；调用账本不能通过切换阶段重置。生成后盲化导出隐藏版本名称，并保留版本映射供评分完成后解盲。代理复核仍不等于独立人工盲测。
 
 后续顺序：明确本轮新题外发范围，先做12题候选开发检查；如出现明确核心退步停止，再在冻结新题上运行两组，复核整份事实与引用，报告改善、退步、持平和调用成本。首轮只比较这一个候选，不用新题结果反复改提示再挑好样本。

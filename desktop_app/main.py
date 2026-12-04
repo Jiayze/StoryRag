@@ -5,8 +5,6 @@ import traceback
 
 from PySide6.QtWidgets import QApplication
 
-from env_loader import load_project_env
-
 from .theme import apply_theme
 from .window import StoryRagWindow
 
@@ -20,7 +18,6 @@ def _install_excepthook() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
-    load_project_env()
     _install_excepthook()
 
     app = QApplication(argv)

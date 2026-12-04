@@ -142,4 +142,4 @@ ag01两组用“抱妻子进卧室”加“几天后从卧室出来”描述第�
 - exploratory_scoring_sensitivity.json：明确标记的事后评分边界敏感性，未覆盖原评分。
 - service_integrity.json、runtime_audit.md/json、final_tests.log、final_lint.log：完整性、正式基线及验证记录。
 
-生成与盲化脚本为scripts/evaluate_answer_scope_pilot.py，统计脚本为scripts/report_answer_scope_pilot.py。已有100次完整账本，重复统计只读本地产物；不要更换输入、清空账本或重发请求以挑选更好答案。preparation_report.md保留其准备阶段0次调用的历史状态，当前完成状态以本报告及实际账本为准。
+生成与盲化脚本为eval/runners/evaluate_answer_scope_pilot.py，统计脚本为eval/runners/report_answer_scope_pilot.py。已有100次完整账本，重复统计只读本地产物；不要更换输入、清空账本或重发请求以挑选更好答案。preparation_report.md保留其准备阶段0次调用的历史状态，当前完成状态以本报告及实际账本为准。

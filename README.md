@@ -40,7 +40,7 @@ StoryRAG 是一个**本地运行的中文小说 / 长文本知识库问答桌面
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -e .
 ```
 
 开发 / 测试依赖:
@@ -67,7 +67,7 @@ SILICONFLOW_API_KEY=
 常用可选项:
 
 ```dotenv
-DEEPSEEK_MODEL=dsv4pro
+DEEPSEEK_MODEL=deepseek-v4-flash
 DEEPSEEK_API_BASE=https://api.deepseek.com
 RAG_EMBEDDING_MODEL=BAAI/bge-m3
 SILICONFLOW_API_BASE=https://api.siliconflow.cn/v1
@@ -81,7 +81,9 @@ RAG_CHROMA_DB_DIR=chroma_db
 
 更多选项见 `.env.example`。应用内的「设置」对话框也能把这些值写回本地 `.env`。
 
-`RAG_QUERY_PREPROCESS_USE_DEEPSEEK` 会让模型改写问题,并判断是否需要多路检索。检索默认会在本地为排名前 3 个候选片段补入前后相邻 chunk,不再额外调用模型。查询预处理会增加一次模型调用和回答延迟;本地上下文扩展会增加提示词长度,但能补全情节、对话与前后文。关闭查询预处理后,应用直接执行单路检索,不会自动规划多路检索。设置保存后会作用于下一次提问,无需重启应用。
+`RAG_QUERY_PREPROCESS_USE_DEEPSEEK` 会让模型改写问题，并判断是否需要多路检索。`RAG_EXPAND_NEIGHBORS` 默认开启，为排名前 3 个候选片段补入前后相邻 chunk，无需额外调用模型。两项设置保存后会作用于下一次提问。
+
+打包版使用 `%LOCALAPPDATA%\StoryRAG` 保存 `.env`、文档、处理产物、向量库与缓存。若在可执行文件同级创建 `portable.flag`，数据则写入同级的 `data/`。
 
 `RAG_TOP_K` 控制最终保留的检索片段数量,可在设置页修改为 1 到 10。数量越大,证据覆盖更广,但发送给回答模型的提示词也会更长。
 

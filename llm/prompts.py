@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+
+class AnswerMessages(list[dict[str, str]]):
+    def __init__(self, messages: list[dict[str, str]], evidence_texts: Sequence[str]) -> None:
+        super().__init__(messages)
+        self.evidence_texts = tuple(text for text in evidence_texts if text.strip())
+
 
 def render_constrained_answer_prompt() -> str:
     return (
@@ -41,7 +49,8 @@ def build_answer_messages(
     premise_claims: list[str] | None = None,
     question_history: list[dict[str, str] | str] | None = None,
     alias_hints: list[dict[str, str]] | None = None,
-) -> list[dict[str, str]]:
+    evidence_texts: Sequence[str] | None = None,
+) -> AnswerMessages:
     reference_sections: list[str] = []
     if selected_context_text.strip():
         reference_sections.append(f"[Prior Selected Evidence]\n{selected_context_text.strip()}")
@@ -69,10 +78,10 @@ def build_answer_messages(
         f"[Extracted Premise Claims]\n{premise_block}\n\n"
         f"{answer_style_guidance}"
     )
-    return [
+    return AnswerMessages([
         {"role": "system", "content": render_constrained_answer_prompt()},
         {"role": "user", "content": user_content},
-    ]
+    ], evidence_texts if evidence_texts is not None else (selected_context_text, context_text))
 
 
 def _render_question_history(question_history: list[dict[str, str] | str] | None) -> str:

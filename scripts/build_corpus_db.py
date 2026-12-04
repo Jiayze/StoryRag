@@ -484,7 +484,7 @@ def run_build(
     if use_llm_enrichment and enriched < chunks:
         print("   ⚠️ 有块没被富化——多为富化结果为空（LLM 未返回关键词等），"
               "或 RAG_PREPROCESS_ALLOW_FALLBACK 让失败静默降级。")
-    print("   下一步：python scripts/import_clongeval.py --phase fill"
+    print("   下一步：python eval/runners/import_clongeval.py --phase fill"
           f" --corpus-name {corpus}")
     print("=" * 72)
 

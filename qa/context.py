@@ -4,6 +4,7 @@ from typing import Any
 
 from langchain_core.documents import Document
 
+from core.text import append_without_overlap
 from retrieval import RankedChunk, format_context
 from retrieval.metadata import metadata_list, restore_runtime_metadata
 
@@ -128,7 +129,7 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
         return int(items[0]["rank"]), items[0]["chunk"]
 
     items = sorted(items, key=lambda item: (int(item["start"]), int(item["end"]), int(item["rank"])))
-    first = items[0]
+    items[0]
     best = max(items, key=lambda item: float(item["chunk"].score))
     base_chunk: RankedChunk = best["chunk"]
     metadata = restore_runtime_metadata(dict(base_chunk.document.metadata or {}))
@@ -145,7 +146,7 @@ def _merge_evidence_group(items: list[dict[str, Any]]) -> tuple[int, RankedChunk
         item_metadata = restore_runtime_metadata(dict(item["metadata"] or {}))
         text = str(item.get("text") or "").strip()
         if text:
-            merged_text = _append_without_overlap(merged_text, text) if merged_text else text
+            merged_text = append_without_overlap(merged_text, text, min_overlap=4, remove_contained=True)
             merged_text = _collapse_adjacent_duplicate_lines(merged_text)
         chunk_id = str(item_metadata.get("chunk_id") or "").strip()
         if chunk_id and chunk_id not in chunk_ids:
@@ -221,29 +222,6 @@ def _coerce_int(value: Any) -> int | None:
 def _min_distance(values: list[float | None]) -> float | None:
     concrete = [float(value) for value in values if value is not None]
     return min(concrete) if concrete else None
-
-
-def _append_without_overlap(left: str, right: str, *, min_overlap: int = 4, max_scan: int = 300) -> str:
-    left = str(left or "").strip()
-    right = str(right or "").strip()
-    if not left:
-        return right
-    if not right:
-        return left
-    if right in left:
-        return left
-    if left in right:
-        return right
-    max_overlap = min(len(left), len(right), max_scan)
-    min_overlap = min(min_overlap, max(1, max_overlap))
-    best = 0
-    for size in range(max_overlap, min_overlap - 1, -1):
-        if left[-size:] == right[:size]:
-            best = size
-            break
-    if best:
-        return left + right[best:]
-    return left + "\n" + right
 
 
 def _collapse_adjacent_duplicate_lines(text: str) -> str:

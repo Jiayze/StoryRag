@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import re
+from threading import Event
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
-from core import get_logger
+from core import get_logger, raise_if_cancelled
+from core.settings import get_settings
+from core.text import append_without_overlap
+from storage.vector_repo import ChromaRepository
 
 from .config import (
     DEFAULT_DENSE_WEIGHT,
@@ -28,8 +32,8 @@ from .config import (
     DEFAULT_SUMMARY_WEIGHT,
     DEFAULT_TOP_K,
 )
-from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .metadata import metadata_list, restore_runtime_metadata
+from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .query import (
     analyze_query,
     extract_keywords,
@@ -77,7 +81,10 @@ def retrieve_context(
     rerank_model: str = DEFAULT_RERANK_MODEL,
     rerank_timeout: float = DEFAULT_RERANK_TIMEOUT,
     diagnostics: dict[str, list[str]] | None = None,
+    *,
+    cancel_event: Event | None = None,
 ) -> RetrievalResult:
+    raise_if_cancelled(cancel_event)
     # 仅在评测显式请求时记录阶段块 ID，不保存正文或改变排序。
     if diagnostics is not None:
         diagnostics.clear()
@@ -88,7 +95,9 @@ def retrieve_context(
         model=model,
         corpus_names=scope_corpora,
         use_llm_enrichment=use_llm_enrichment,
+        cancel_event=cancel_event,
     )
+    raise_if_cancelled(cancel_event)
     collection_count = _collection_count(db)
     if collection_count <= 0:
         return RetrievalResult(
@@ -105,6 +114,7 @@ def retrieve_context(
     metadata_filter = _search_scope_filter(search_scope) or _corpus_filter(corpus_names or [])
     has_manual_volume_filter = _has_manual_volume_filter(search_scope)
     query_embedding = embed_query_once(db, query_plan.retrieval_query)
+    raise_if_cancelled(cancel_event)
 
     dense_results = similarity_search_with_score_by_embedding(
         db,
@@ -112,6 +122,7 @@ def retrieve_context(
         k=safe_fetch_k,
         filter=metadata_filter or None,
     )
+    raise_if_cancelled(cancel_event)
     _merge_candidates(candidates, dense_results, source="dense")
 
     volume_filter = None if has_manual_volume_filter else _target_volume_filter(query_plan, metadata_filter)
@@ -128,6 +139,7 @@ def retrieve_context(
             logger.warning("分卷过滤检索失败,跳过该路召回", exc_info=True)
 
     for keyword in query_plan.keywords:
+        raise_if_cancelled(cancel_event)
         try:
             keyword_results = _filtered_keyword_search(
                 db,
@@ -141,6 +153,7 @@ def retrieve_context(
             continue
         _merge_candidates(candidates, keyword_results, source="keyword")
 
+    raise_if_cancelled(cancel_event)
     lexical_anchor_terms = _lexical_anchor_terms(query_plan)
     event_signal_terms = _event_signal_terms(query_plan)
     if len(lexical_anchor_terms) >= 2:
@@ -157,6 +170,7 @@ def retrieve_context(
                 db,
                 lexical_anchor_terms,
                 metadata_filter,
+                limit=max(safe_fetch_k * 3, 120),
             )
             _merge_candidates(candidates, exact_anchor_results, source="keyword_combo")
         except Exception:
@@ -189,6 +203,7 @@ def retrieve_context(
         rerank_model=rerank_model,
         rerank_timeout=rerank_timeout,
         diagnostics=diagnostics,
+        cancel_event=cancel_event,
     )
     ranked = [item for item in ranked if item.score >= min_hybrid_score]
     if diagnostics is not None:
@@ -205,9 +220,10 @@ def retrieve_context(
     if diagnostics is not None:
         diagnostics["selected_top_k"] = _diagnostic_ids(ranked)
     if expand_neighbors is None:
-        expand_neighbors = True
+        expand_neighbors = get_settings().expand_neighbors
     if expand_neighbors:
         ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
+    raise_if_cancelled(cancel_event)
     if diagnostics is not None:
         diagnostics["final_output"] = _diagnostic_ids(ranked)
 
@@ -241,6 +257,7 @@ def _rank_candidates(
     rerank_model: str = DEFAULT_RERANK_MODEL,
     rerank_timeout: float = DEFAULT_RERANK_TIMEOUT,
     diagnostics: dict[str, list[str]] | None = None,
+    cancel_event: Event | None = None,
 ) -> list[RankedChunk]:
     docs_and_scores = list(docs_and_scores)
     if max_distance is not None:
@@ -264,6 +281,7 @@ def _rank_candidates(
     query_keywords = extract_keywords(query_plan.original_query, max_keywords=12)
     query_grams = char_grams(normalize_for_lexical(query_plan.original_query), n=2)
     for doc, distance in docs_and_scores:
+        raise_if_cancelled(cancel_event)
         if distance is None:
             dense_score = 0.0
         else:
@@ -323,7 +341,7 @@ def _rank_candidates(
             metadata["relation_types"] = relation_payload.get("relation_types", [])
         ranked.append(
             RankedChunk(
-                document=doc,
+                document=doc.model_copy(update={"metadata": metadata}),
                 distance=distance,
                 dense_score=dense_score,
                 lexical_score=lexical_score,
@@ -341,6 +359,7 @@ def _rank_candidates(
     if diagnostics is not None:
         diagnostics["pre_rerank"] = _diagnostic_ids(ranked)
         diagnostics["rerank_input"] = []
+    raise_if_cancelled(cancel_event)
     if _apply_rerank(
         ranked,
         query_plan.original_query,
@@ -351,6 +370,7 @@ def _rank_candidates(
         model=rerank_model,
         timeout=rerank_timeout,
         diagnostics=diagnostics,
+        cancel_event=cancel_event,
     ):
         ranked.sort(key=lambda item: item.ranking_score, reverse=True)
     if diagnostics is not None:
@@ -369,6 +389,7 @@ def _apply_rerank(
     model: str,
     timeout: float,
     diagnostics: dict[str, list[str]] | None = None,
+    cancel_event: Event | None = None,
 ) -> bool:
     """级联精排:把融合分前 ``top_n`` 名送 cross-encoder,重排分并入 ``ranking_score``。
 
@@ -404,7 +425,9 @@ def _apply_rerank(
         [item.document.page_content for item in head],
         model=model,
         timeout=timeout,
+        cancel_event=cancel_event,
     )
+    raise_if_cancelled(cancel_event)
     if not any(score is not None for score in scores):
         return False
 
@@ -413,7 +436,7 @@ def _apply_rerank(
 
     for item in head:
         item.base_score = item.ranking_score
-    for item, score in zip(head, scores):
+    for item, score in zip(head, scores, strict=False):
         if score is None:
             continue
         item.rerank_score = max(0.0, min(1.0, score))
@@ -753,6 +776,7 @@ def _prioritize_keyword_hits(
         metadata = restore_runtime_metadata(item.document.metadata or {})
         metadata["hit_keywords"] = _hit_keywords(item.document.page_content, query_plan.keywords)
         metadata["hit_entities"] = _hit_entities(query_plan, metadata)
+        item.document = item.document.model_copy(update={"metadata": metadata})
         if metadata["hit_keywords"] or metadata["hit_entities"]:
             hits.append(item)
         else:
@@ -929,7 +953,7 @@ def _merge_candidates(
     source: str,
 ) -> None:
     for doc, distance in docs_and_scores:
-        _add_retrieval_source(doc, source)
+        doc = _with_retrieval_source(doc, source)
         key = document_key(doc)
         current = candidates.get(key)
         if current is None:
@@ -939,21 +963,19 @@ def _merge_candidates(
         current_doc, current_distance = current
         merged_sources = _merge_retrieval_sources(current_doc, doc)
         if distance is not None and (current_distance is None or distance < current_distance):
-            doc.metadata = dict(doc.metadata or {})
             doc.metadata["retrieval_sources"] = merged_sources
             candidates[key] = (doc, distance)
         else:
-            current_doc.metadata = dict(current_doc.metadata or {})
             current_doc.metadata["retrieval_sources"] = merged_sources
 
 
-def _add_retrieval_source(doc: Document, source: str) -> None:
+def _with_retrieval_source(doc: Document, source: str) -> Document:
     metadata = dict(doc.metadata or {})
     sources = metadata_list(metadata, "retrieval_sources")
     if source and source not in sources:
         sources.append(source)
     metadata["retrieval_sources"] = sources
-    doc.metadata = metadata
+    return doc.model_copy(update={"metadata": metadata})
 
 
 def _merge_retrieval_sources(*docs: Document) -> list[str]:
@@ -1060,7 +1082,7 @@ def _expand_with_adjacent_chunks(
         metadata["expanded_next_chunk_id"] = request.get("next", "")
         metadata["expansion_reason"] = request.get("reason", "")
         metadata["has_expanded_context"] = True
-        item.document.metadata = metadata
+        item.document = item.document.model_copy(update={"metadata": metadata})
         expanded_count += 1
 
     logger.info(f"Context expansion merged adjacent text into {expanded_count} primary chunks.")
@@ -1073,26 +1095,8 @@ def merge_adjacent_texts(prev_text: str = "", current_text: str = "", next_text:
     for piece in pieces:
         if not piece:
             continue
-        merged = _append_without_overlap(merged, piece) if merged else piece
+        merged = append_without_overlap(merged, piece, min_overlap=20)
     return merged
-
-
-def _append_without_overlap(left: str, right: str, *, min_overlap: int = 20, max_scan: int = 300) -> str:
-    left = str(left or "").strip()
-    right = str(right or "").strip()
-    if not left:
-        return right
-    if not right:
-        return left
-    max_overlap = min(len(left), len(right), max_scan)
-    best = 0
-    for size in range(max_overlap, min_overlap - 1, -1):
-        if left[-size:] == right[:size]:
-            best = size
-            break
-    if best:
-        return left + right[best:]
-    return left + "\n" + right
 
 
 def _fetch_chunks_by_ids(db: Chroma, chunk_ids: list[str]) -> list[Document]:
@@ -1100,7 +1104,7 @@ def _fetch_chunks_by_ids(db: Chroma, chunk_ids: list[str]) -> list[Document]:
     if not cleaned:
         return []
     try:
-        payload = db._collection.get(ids=cleaned, include=["documents", "metadatas"])
+        payload = ChromaRepository(db).get(ids=cleaned, include=["documents", "metadatas"])
     except Exception:
         return []
 
@@ -1108,7 +1112,7 @@ def _fetch_chunks_by_ids(db: Chroma, chunk_ids: list[str]) -> list[Document]:
     documents = payload.get("documents", []) if isinstance(payload, dict) else []
     metadatas = payload.get("metadatas", []) if isinstance(payload, dict) else []
     results: list[Document] = []
-    for chunk_id, text, metadata in zip(ids, documents, metadatas):
+    for chunk_id, text, metadata in zip(ids, documents, metadatas, strict=False):
         if not text:
             continue
         doc = Document(page_content=text, metadata=metadata or {}, id=chunk_id)
@@ -1122,7 +1126,7 @@ def _hit_keywords(text: str, keywords: list[str]) -> list[str]:
 
 def _collection_count(db: Chroma) -> int:
     try:
-        return int(db._collection.count())
+        return int(ChromaRepository(db).count())
     except Exception:
         return 0
 
@@ -1180,10 +1184,7 @@ def _has_manual_volume_filter(search_scope: dict | None) -> bool:
     volumes = search_scope.get("volumes", {})
     if not isinstance(volumes, dict):
         return False
-    for values in volumes.values():
-        if values:
-            return True
-    return False
+    return any(values for values in volumes.values())
 
 
 def _target_volume_filter(query_plan: QueryPlan, base_filter: dict | None) -> dict | None:
@@ -1254,16 +1255,19 @@ def _exact_multi_keyword_search(
     db: Chroma,
     keywords: list[str],
     metadata_filter: dict,
+    *,
+    limit: int,
 ) -> list[tuple[Document, float | None]]:
-    """Fetch all exact co-occurrences instead of keeping only vector-nearest matches."""
+    """Fetch up to limit exact co-occurrences independently of vector similarity."""
     clauses = [{"$contains": keyword} for keyword in keywords if keyword]
     if len(clauses) < 2:
         return []
     try:
-        payload = db._collection.get(
+        payload = ChromaRepository(db).get(
             where=metadata_filter or None,
             where_document={"$and": clauses},
             include=["documents", "metadatas"],
+            limit=limit,
         )
     except Exception:
         return []
@@ -1273,7 +1277,7 @@ def _exact_multi_keyword_search(
     metadatas = payload.get("metadatas", []) if isinstance(payload, dict) else []
     return [
         (Document(page_content=text, metadata=metadata or {}, id=chunk_id), None)
-        for chunk_id, text, metadata in zip(ids, documents, metadatas)
+        for chunk_id, text, metadata in zip(ids, documents, metadatas, strict=False)
         if text
     ]
 

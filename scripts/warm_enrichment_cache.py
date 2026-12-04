@@ -195,7 +195,7 @@ def main() -> int:
             break
         time.sleep(30)
 
-    for child, handle in children:
+    for _, handle in children:
         handle.close()
     codes = [child.returncode for child, _ in children]
     elapsed = time.monotonic() - started

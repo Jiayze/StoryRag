@@ -240,8 +240,8 @@ RAG_RERANK_MAX_RETRIES=4           # 免费档会撞 TPM 限流,需要重试
 复现命令：
 
 ```bash
-bash scripts/run_compare_suite.sh A1 A0 A2 A3
-bash scripts/run_compare_suite.sh C
-python scripts/compare_variants.py \
+bash eval/runners/run_compare_suite.sh A1 A0 A2 A3
+bash eval/runners/run_compare_suite.sh C
+python eval/runners/compare_variants.py \
   --variant A1_plain:纯正文 A0_kwtext:富化进文档文本 A2_ctx:富化进embedding A3_ctxkw:embedding+keywords
 ```

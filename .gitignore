@@ -9,6 +9,8 @@ __pycache__/
 *.pyc
 *.pyo
 *.log
+/.local/
+/temp_query.ps1
 # 数据与运行产物(均不上传:含版权原文、缓存、向量库)
 docs/
 cache/

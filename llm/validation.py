@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from .schemas import ServiceResponse
-
 
 FALSE_SIGNAL_PATTERNS = (
     "根据全书",
@@ -12,12 +12,8 @@ FALSE_SIGNAL_PATTERNS = (
     "先验",
     "我知道",
     "我推测",
-    "根据哈利波特",
     "结合原著",
     "从原著可知",
-    "小说里",
-    "在原著中",
-    "显然",
 )
 VALID_PREMISE_STATUS = {"supported", "partially_supported", "unsupported", "contradicted"}
 VALID_ANSWER_MODE = {"direct", "corrected", "partial", "insufficient"}
@@ -29,12 +25,12 @@ PUNCTUATION_TRANSLATION = str.maketrans({
 
 def enforce_grounding(
     validated_data: ServiceResponse,
-    api_messages,
+    evidence_texts: Sequence[str],
     *,
     allow_open_ended: bool = False,
 ) -> ServiceResponse:
-    context_text = extract_context_text(api_messages)
-    if not context_text:
+    evidence = tuple(normalize_text(text) for text in evidence_texts if text.strip())
+    if not any(evidence):
         return mark_low_confidence(validated_data, "检索上下文为空，无法提供可校验的证据。")
 
     validated_data.premise_status = _normalize_choice(
@@ -50,9 +46,8 @@ def enforce_grounding(
 
     # 原文中的直接引语可能包含“我知道”；只排除能在上下文逐字找到的引语。
     signal_text = normalize_text(f"{validated_data.answer}\n{validated_data.reason}")
-    normalized_context = normalize_text(context_text)
     for match in re.finditer(r'''(["'])(.+?)\1''', signal_text):
-        if match.group(2) in normalized_context:
+        if any(match.group(2) in passage for passage in evidence):
             signal_text = signal_text.replace(match.group(0), "")
     if any(signal in signal_text for signal in FALSE_SIGNAL_PATTERNS):
         return mark_low_confidence(
@@ -76,7 +71,7 @@ def enforce_grounding(
                 validated_data.reason,
                 "开放式问题：未提供逐字引用，已按低强度校验放行。",
             )
-        elif not quotes_supported_by_context(quotes, context_text):
+        elif not all(_quote_supported(quote, evidence) for quote in quotes):
             if not allow_open_ended:
                 return mark_low_confidence(
                     validated_data,
@@ -111,38 +106,19 @@ def mark_low_confidence(validated_data: ServiceResponse, reason: str) -> Service
     return validated_data
 
 
-def extract_context_text(api_messages) -> str:
-    for message in reversed(api_messages):
-        if message.get("role") != "user":
-            continue
-        content = message.get("content", "")
-        marker = "[Internal References]"
-        if marker not in content:
-            continue
-        tail = content.split(marker, 1)[1]
-        if "[Conversation History]" in tail:
-            return tail.split("[Conversation History]", 1)[0].strip()
-        if "[User Question]" in tail:
-            return tail.split("[User Question]", 1)[0].strip()
-        return tail.strip()
-    return ""
-
-
-def quotes_supported_by_context(quotes, context_text: str) -> bool:
+def quotes_supported_by_context(quotes: Sequence[str], context_text: str) -> bool:
     normalized_context = normalize_text(context_text)
     if not normalized_context:
         return False
 
-    for quote in quotes:
-        normalized_quote = normalize_text(quote)
-        # 引文两端引号只表示引用边界，正文内部标点和文字仍须连续匹配。
-        if len(normalized_quote) >= 2 and normalized_quote[0] == normalized_quote[-1] and normalized_quote[0] in {'"', "'"}:
-            normalized_quote = normalized_quote[1:-1]
-        if not normalized_quote:
-            return False
-        if normalized_quote not in normalized_context:
-            return False
-    return True
+    return all(_quote_supported(quote, (normalized_context,)) for quote in quotes)
+
+
+def _quote_supported(quote: str, evidence: Sequence[str]) -> bool:
+    normalized = normalize_text(quote)
+    if len(normalized) >= 2 and normalized[0] in {'"', "'"} and normalized[0] == normalized[-1]:
+        normalized = normalized[1:-1]
+    return bool(normalized) and any(normalized in passage for passage in evidence)
 
 
 def normalize_text(text: str) -> str:

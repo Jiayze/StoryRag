@@ -119,6 +119,6 @@ RAG_EXACT_KEYWORD_FIRST=false
 - 结果 JSON 先完整写入临时文件再替换，针对 Windows 短暂文件占用有回归测试。
 - 全部测试 **236 个通过**；修改代码的 ruff 与语法编译检查通过。在最终本地配置下运行回归，测试显式关闭或替换模型调用，真实服务效果另由上述 115 组实验检验。
 
-完整数据与逐语料表格见 [report.md](report.md)。实验脚本为 `scripts/evaluate_retrieval_optimization.py`，支持 `--phase ranking / ablation / context / chunks / late / report / all`。本轮固定源库快照并缓存查询向量、文档向量与重排分；同一输入可复用缓存。源数据或提供方配置变化时应另建快照和实验缓存后重新评估。
+完整数据与逐语料表格见 [report.md](report.md)。实验脚本为 `eval/runners/evaluate_retrieval_optimization.py`，支持 `--phase ranking / ablation / context / chunks / late / report / all`。本轮固定源库快照并缓存查询向量、文档向量与重排分；同一输入可复用缓存。源数据或提供方配置变化时应另建快照和实验缓存后重新评估。
 
 正式库只被复制，实验在副本或内存集合上执行。未覆盖正式数据库、原始题目、原始 gold，也未提交 Git。
