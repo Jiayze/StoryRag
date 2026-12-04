@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from threading import Event
 
 from pydantic import ValidationError
 
-from core import get_logger
+from core import OperationCancelled, get_logger, raise_if_cancelled
 
 from .client import deepseek_model, normalize_deepseek_model
 from .schemas import ServiceResponse
@@ -23,10 +24,12 @@ def get_validated_response(
     allow_open_ended: bool = False,
     model: str | None = None,
     evidence_texts: Sequence[str] | None = None,
+    cancel_event: Event | None = None,
 ) -> ServiceResponse:
     active_model = normalize_deepseek_model(model or deepseek_model())
     evidence = evidence_texts if evidence_texts is not None else getattr(api_messages, "evidence_texts", ())
     for attempt in range(retries + 1):
+        raise_if_cancelled(cancel_event)
         try:
             logger.info(f"DeepSeek answer generation started with model={active_model} (attempt {attempt + 1}/{retries + 1}).")
             response = client.chat.completions.create(
@@ -35,6 +38,7 @@ def get_validated_response(
                 temperature=0.1,
                 response_format={"type": "json_object"},
             )
+            raise_if_cancelled(cancel_event)
             raw_content = (response.choices[0].message.content or "").strip()
             clean_content = re.sub(r"^```json\s*|```$", "", raw_content, flags=re.IGNORECASE).strip()
             try:
@@ -57,8 +61,12 @@ def get_validated_response(
                 continue
             logger.info("DeepSeek answer generation completed.")
 
+            raise_if_cancelled(cancel_event)
             return validated_data
+        except OperationCancelled:
+            raise
         except Exception as exc:
+            raise_if_cancelled(cancel_event)
             logger.debug(f"Validation failed on attempt {attempt + 1}: {exc}")
             if attempt < retries and isinstance(exc, (json.JSONDecodeError, ValidationError)):
                 # 保持原题与原文不变，已有的一次重试明确要求修正结构和引号转义。

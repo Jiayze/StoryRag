@@ -6,8 +6,9 @@ from collections import defaultdict
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
+from threading import Event
 
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from core.text import DOTTED_NAME_BODY, NAME_DOTS, normalize_name_dots
 from storage.artifact_store import CORPORA_DIRNAME, sanitize_corpus_name
 
@@ -106,7 +107,9 @@ def analyze_query(
     model: str | None = None,
     corpus_names: list[str] | None = None,
     use_llm_enrichment: bool | None = None,
+    cancel_event: Event | None = None,
 ) -> QueryPlan:
+    raise_if_cancelled(cancel_event)
     query = query.strip()
     relevant_aliases = relevant_alias_entries(query, corpus_names or [])
     alias_terms = [(item["alias"], item["canonical"]) for item in relevant_aliases]
@@ -156,8 +159,10 @@ def analyze_query(
         "target_volume": target_volume,
         "user_alias_hints": relevant_aliases,
     }
+    raise_if_cancelled(cancel_event)
     query_enricher = build_query_enricher(enabled=use_llm_enrichment, model=model)
     enriched = query_enricher.enrich_query(query=query, heuristic_payload=heuristic_payload) if query_enricher else None
+    raise_if_cancelled(cancel_event)
 
     if enriched and enriched.used_llm:
         if _is_useful_llm_text(enriched.core_question):

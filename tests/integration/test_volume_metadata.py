@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from knowledge_base import service
+from knowledge_base import service, volume_service
 from preprocessing.pipeline import _file_volume_metadata, preprocess_files
 from preprocessing.schema import (
     ChapterArtifact,
@@ -195,26 +195,27 @@ def persisted_result(tmp_path, monkeypatch):
         (docs / document.doc_name).write_text(document.doc_name, encoding="utf-8")
     processed = tmp_path / "processed"
     persist_corpus_result(corpus, result, processed)
-    monkeypatch.setattr(service, "PROCESSED_DIR", processed)
-    monkeypatch.setattr(service, "DOC_DIR", tmp_path / "knowledge_base")
-    monkeypatch.setattr(service, "ensure_processed_dir", lambda directory: directory)
+    monkeypatch.setattr(volume_service, "PROCESSED_DIR", processed)
+    monkeypatch.setattr(volume_service, "DOC_DIR", tmp_path / "knowledge_base")
+    monkeypatch.setattr(volume_service, "ensure_processed_dir", lambda directory: directory)
     return corpus, result, FakeVectorDB(_fake_rows(result)), processed, docs
 
 
 def test_reorder_persists_and_updates_existing_vector_metadata(persisted_result) -> None:
     corpus, _result, vector_db, processed, _docs = persisted_result
-    ordered = service.reorder_corpus_volumes(corpus, ["volume-3", "volume-1", "volume-2"], vector_db=vector_db)
+    ordered = volume_service.reorder_corpus_volumes(corpus, ["volume-3", "volume-1", "volume-2"], vector_db=vector_db)
 
     assert [volume["volume_index"] for volume in ordered] == [1, 2, 3]
     reloaded = load_corpus_result(corpus, processed)
     assert [volume["volume_id"] for volume in reloaded.volumes] == ["volume-3", "volume-1", "volume-2"]
     assert vector_db._collection.rows["chunk-3"]["metadatas"]["volume_index"] == 1
     assert vector_db._collection.rows["chunk-1"]["metadatas"]["volume_index"] == 2
+    assert not list((processed / ".volume_transactions").iterdir())
 
 
 def test_reloaded_volume_order_survives_a_later_incremental_plan(persisted_result, tmp_path) -> None:
     corpus, _result, vector_db, processed, _docs = persisted_result
-    service.reorder_corpus_volumes(corpus, ["volume-3", "volume-1", "volume-2"], vector_db=vector_db)
+    volume_service.reorder_corpus_volumes(corpus, ["volume-3", "volume-1", "volume-2"], vector_db=vector_db)
     reloaded = load_corpus_result(corpus, processed)
     new_path = tmp_path / "knowledge_base" / corpus / "卷丁.txt"
     new_path.write_text("新正文", encoding="utf-8")
@@ -227,7 +228,7 @@ def test_reloaded_volume_order_survives_a_later_incremental_plan(persisted_resul
 
 def test_delete_multiple_volumes_removes_every_artifact_and_continuously_renumbers(persisted_result) -> None:
     corpus, _result, vector_db, processed, docs = persisted_result
-    outcome = service.delete_corpus_volumes(corpus, ["volume-1", "volume-3"], vector_db=vector_db)
+    outcome = volume_service.delete_corpus_volumes(corpus, ["volume-1", "volume-3"], vector_db=vector_db)
 
     assert outcome["deleted_count"] == 2
     reloaded = load_corpus_result(corpus, processed)
@@ -241,6 +242,7 @@ def test_delete_multiple_volumes_removes_every_artifact_and_continuously_renumbe
     assert not (docs / "卷甲.txt").exists()
     assert not (docs / "卷丙.txt").exists()
     assert (docs / "卷乙.txt").exists()
+    assert not list((processed / ".volume_transactions").iterdir())
 
 
 @pytest.mark.parametrize("role_metadata", [
@@ -269,7 +271,7 @@ def test_delete_removes_stale_corpus_role_index(persisted_result, role_metadata)
     persist_corpus_result(corpus, result, processed)
     vector_db._collection.rows.update(_fake_rows(result))
 
-    service.delete_corpus_volumes(corpus, ["volume-1"], vector_db=vector_db)
+    volume_service.delete_corpus_volumes(corpus, ["volume-1"], vector_db=vector_db)
 
     reloaded = load_corpus_result(corpus, processed)
     assert "global-role-index" not in {chunk.chunk_id for chunk in reloaded.chunks}
@@ -281,12 +283,29 @@ def test_delete_rolls_back_vectors_processed_and_sources_when_metadata_update_fa
     vector_db._collection.fail_updates = True
 
     with pytest.raises(RuntimeError, match="metadata update failed"):
-        service.delete_corpus_volumes(corpus, ["volume-1", "volume-2"], vector_db=vector_db)
+        volume_service.delete_corpus_volumes(corpus, ["volume-1", "volume-2"], vector_db=vector_db)
 
     reloaded = load_corpus_result(corpus, processed)
     assert [document.doc_id for document in reloaded.documents] == [document.doc_id for document in result.documents]
     assert set(vector_db._collection.rows) == {"chunk-1", "chunk-2", "chunk-3"}
     assert all((docs / document.doc_name).exists() for document in result.documents)
+    assert not list((processed / ".volume_transactions").iterdir())
+
+
+def test_delete_keeps_disk_backup_when_rollback_fails(persisted_result, monkeypatch) -> None:
+    corpus, _result, vector_db, processed, _docs = persisted_result
+    vector_db._collection.fail_updates = True
+
+    def failed_restore(*_args):
+        raise RuntimeError("rollback failed")
+
+    monkeypatch.setattr(volume_service, "_restore_corpus_vectors", failed_restore)
+    with pytest.raises(RuntimeError, match="rollback failed"):
+        volume_service.delete_corpus_volumes(corpus, ["volume-1"], vector_db=vector_db)
+
+    [backup] = (processed / ".volume_transactions").iterdir()
+    assert (backup / "processed").is_dir()
+    assert (backup / "docs" / "卷甲.txt").is_file()
 
 
 def test_delete_confirmation_requires_exact_text() -> None:

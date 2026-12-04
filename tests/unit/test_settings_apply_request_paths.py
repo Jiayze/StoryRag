@@ -99,7 +99,7 @@ def test_saved_model_reaches_decomposition_answer_path(tmp_path, monkeypatch) ->
     )
     answer_models: list[str | None] = []
 
-    def fake_answer(_client, _messages, *, allow_open_ended=False, model=None):
+    def fake_answer(_client, _messages, *, allow_open_ended=False, model=None, cancel_event=None):
         answer_models.append(model)
         return ServiceResponse(is_related=True, answer="ok", reason="test")
 

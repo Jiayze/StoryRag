@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
+from threading import Event
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from core.settings import get_settings
 from core.text import append_without_overlap
 from storage.vector_repo import ChromaRepository
@@ -80,7 +81,10 @@ def retrieve_context(
     rerank_model: str = DEFAULT_RERANK_MODEL,
     rerank_timeout: float = DEFAULT_RERANK_TIMEOUT,
     diagnostics: dict[str, list[str]] | None = None,
+    *,
+    cancel_event: Event | None = None,
 ) -> RetrievalResult:
+    raise_if_cancelled(cancel_event)
     # 仅在评测显式请求时记录阶段块 ID，不保存正文或改变排序。
     if diagnostics is not None:
         diagnostics.clear()
@@ -91,7 +95,9 @@ def retrieve_context(
         model=model,
         corpus_names=scope_corpora,
         use_llm_enrichment=use_llm_enrichment,
+        cancel_event=cancel_event,
     )
+    raise_if_cancelled(cancel_event)
     collection_count = _collection_count(db)
     if collection_count <= 0:
         return RetrievalResult(
@@ -108,6 +114,7 @@ def retrieve_context(
     metadata_filter = _search_scope_filter(search_scope) or _corpus_filter(corpus_names or [])
     has_manual_volume_filter = _has_manual_volume_filter(search_scope)
     query_embedding = embed_query_once(db, query_plan.retrieval_query)
+    raise_if_cancelled(cancel_event)
 
     dense_results = similarity_search_with_score_by_embedding(
         db,
@@ -115,6 +122,7 @@ def retrieve_context(
         k=safe_fetch_k,
         filter=metadata_filter or None,
     )
+    raise_if_cancelled(cancel_event)
     _merge_candidates(candidates, dense_results, source="dense")
 
     volume_filter = None if has_manual_volume_filter else _target_volume_filter(query_plan, metadata_filter)
@@ -131,6 +139,7 @@ def retrieve_context(
             logger.warning("分卷过滤检索失败,跳过该路召回", exc_info=True)
 
     for keyword in query_plan.keywords:
+        raise_if_cancelled(cancel_event)
         try:
             keyword_results = _filtered_keyword_search(
                 db,
@@ -144,6 +153,7 @@ def retrieve_context(
             continue
         _merge_candidates(candidates, keyword_results, source="keyword")
 
+    raise_if_cancelled(cancel_event)
     lexical_anchor_terms = _lexical_anchor_terms(query_plan)
     event_signal_terms = _event_signal_terms(query_plan)
     if len(lexical_anchor_terms) >= 2:
@@ -193,6 +203,7 @@ def retrieve_context(
         rerank_model=rerank_model,
         rerank_timeout=rerank_timeout,
         diagnostics=diagnostics,
+        cancel_event=cancel_event,
     )
     ranked = [item for item in ranked if item.score >= min_hybrid_score]
     if diagnostics is not None:
@@ -212,6 +223,7 @@ def retrieve_context(
         expand_neighbors = get_settings().expand_neighbors
     if expand_neighbors:
         ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
+    raise_if_cancelled(cancel_event)
     if diagnostics is not None:
         diagnostics["final_output"] = _diagnostic_ids(ranked)
 
@@ -245,6 +257,7 @@ def _rank_candidates(
     rerank_model: str = DEFAULT_RERANK_MODEL,
     rerank_timeout: float = DEFAULT_RERANK_TIMEOUT,
     diagnostics: dict[str, list[str]] | None = None,
+    cancel_event: Event | None = None,
 ) -> list[RankedChunk]:
     docs_and_scores = list(docs_and_scores)
     if max_distance is not None:
@@ -268,6 +281,7 @@ def _rank_candidates(
     query_keywords = extract_keywords(query_plan.original_query, max_keywords=12)
     query_grams = char_grams(normalize_for_lexical(query_plan.original_query), n=2)
     for doc, distance in docs_and_scores:
+        raise_if_cancelled(cancel_event)
         if distance is None:
             dense_score = 0.0
         else:
@@ -345,6 +359,7 @@ def _rank_candidates(
     if diagnostics is not None:
         diagnostics["pre_rerank"] = _diagnostic_ids(ranked)
         diagnostics["rerank_input"] = []
+    raise_if_cancelled(cancel_event)
     if _apply_rerank(
         ranked,
         query_plan.original_query,
@@ -355,6 +370,7 @@ def _rank_candidates(
         model=rerank_model,
         timeout=rerank_timeout,
         diagnostics=diagnostics,
+        cancel_event=cancel_event,
     ):
         ranked.sort(key=lambda item: item.ranking_score, reverse=True)
     if diagnostics is not None:
@@ -373,6 +389,7 @@ def _apply_rerank(
     model: str,
     timeout: float,
     diagnostics: dict[str, list[str]] | None = None,
+    cancel_event: Event | None = None,
 ) -> bool:
     """级联精排:把融合分前 ``top_n`` 名送 cross-encoder,重排分并入 ``ranking_score``。
 
@@ -408,7 +425,9 @@ def _apply_rerank(
         [item.document.page_content for item in head],
         model=model,
         timeout=timeout,
+        cancel_event=cancel_event,
     )
+    raise_if_cancelled(cancel_event)
     if not any(score is not None for score in scores):
         return False
 

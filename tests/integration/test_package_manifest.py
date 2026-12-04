@@ -6,9 +6,9 @@ import zipfile
 
 import pytest
 
-import app_services
 from core.zip_files import package_path_parts, safe_extract_zip
-from retrieval import vectorstore
+from knowledge_base import package_service
+from retrieval import COLLECTION_METADATA, vectorstore
 
 
 class _FakeCollection:
@@ -26,12 +26,12 @@ class _FakeDb:
 
 def _write_package(zip_path, manifest: dict) -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(app_services.PACKAGE_MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False))
+        archive.writestr(package_service.PACKAGE_MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False))
 
 
 def test_read_package_manifest_missing_file(tmp_path) -> None:
     with pytest.raises(FileNotFoundError):
-        app_services._read_package_manifest(tmp_path / "missing.zip")
+        package_service._read_package_manifest(tmp_path / "missing.zip")
 
 
 def test_read_package_manifest_rejects_missing_manifest(tmp_path) -> None:
@@ -40,7 +40,7 @@ def test_read_package_manifest_rejects_missing_manifest(tmp_path) -> None:
         archive.writestr("other.json", "{}")
 
     with pytest.raises(ValueError, match="missing package manifest"):
-        app_services._read_package_manifest(package_path)
+        package_service._read_package_manifest(package_path)
 
 
 def test_read_package_manifest_rejects_wrong_package_type(tmp_path) -> None:
@@ -48,7 +48,7 @@ def test_read_package_manifest_rejects_wrong_package_type(tmp_path) -> None:
     _write_package(package_path, {"package_type": "other"})
 
     with pytest.raises(ValueError, match="not a StoryRAG knowledge package"):
-        app_services._read_package_manifest(package_path)
+        package_service._read_package_manifest(package_path)
 
 
 @pytest.mark.parametrize("name", ["../evil.txt", "/abs/evil.txt", r"docs\file.txt", "C:drive", "docs/NUL.txt"])
@@ -59,16 +59,16 @@ def test_rejects_nonportable_package_paths(name) -> None:
 
 def test_import_rejects_unsupported_zip_entry_before_loading_artifacts(tmp_path, monkeypatch) -> None:
     package_path = tmp_path / "package.zip"
-    _write_package(package_path, {"package_type": app_services.PACKAGE_TYPE})
+    _write_package(package_path, {"package_type": package_service.PACKAGE_TYPE})
     link = zipfile.ZipInfo("docs/基地/shortcut")
     link.create_system = 3
     link.external_attr = (stat.S_IFLNK | 0o777) << 16
     with zipfile.ZipFile(package_path, "a") as archive:
         archive.writestr(link, "target.txt")
-    monkeypatch.setattr(app_services, "inspect_knowledge_package", lambda _: {})
+    monkeypatch.setattr(package_service, "inspect_knowledge_package", lambda _: {})
 
     with pytest.raises(ValueError, match="Unsupported zip entry type"):
-        app_services.import_knowledge_package(package_path)
+        package_service.import_knowledge_package(package_path)
 
 
 def test_safe_extraction_limits_size_and_preserves_valid_nested_paths(tmp_path) -> None:
@@ -92,30 +92,30 @@ def test_import_knowledge_package_rejects_embedding_model_mismatch(tmp_path, mon
     # 本地模型名现在来自**持久化的集合元数据**(built_embedding_model),不再来自配置标签;
     # 必须把向量库目录指向一个不存在的路径,否则这个用例会去打开开发机上真实的
     # chroma_db(既污染真实数据文件,又让断言依赖本机库内容)。
-    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(tmp_path / "no_such_db"))
+    monkeypatch.setattr(package_service, "CHROMA_DB_DIR", str(tmp_path / "no_such_db"))
     monkeypatch.setattr(vectorstore, "CHROMA_DB_DIR", str(tmp_path / "no_such_db"))
-    monkeypatch.setitem(app_services.COLLECTION_METADATA, "embedding_model", "local-model")
-    local_model = str(app_services.COLLECTION_METADATA.get("embedding_model"))
+    monkeypatch.setitem(COLLECTION_METADATA, "embedding_model", "local-model")
+    local_model = str(COLLECTION_METADATA.get("embedding_model"))
     package_model = f"{local_model}-different"
     _write_package(
         package_path,
         {
-            "package_type": app_services.PACKAGE_TYPE,
-            "package_version": app_services.PACKAGE_VERSION,
+            "package_type": package_service.PACKAGE_TYPE,
+            "package_version": package_service.PACKAGE_VERSION,
             "embedding_model": package_model,
             "corpora": [],
         },
     )
 
     with pytest.raises(ValueError, match="Embedding model mismatch"):
-        app_services.import_knowledge_package(package_path)
+        package_service.import_knowledge_package(package_path)
 
 
 def test_validate_vector_counts_rejects_missing_vectors() -> None:
     vector_db = _FakeDb({"基地": {"ids": ["chunk-1"]}})
 
     with pytest.raises(ValueError, match=r"基地: processed=2, vectors=1"):
-        app_services._validate_vector_counts(
+        package_service._validate_vector_counts(
             vector_db,
             [{"corpus_name": "基地", "chunk_count": 2}],
             source_label="Knowledge package",
@@ -130,14 +130,14 @@ def test_export_rejects_incomplete_workspace_and_closes_db(tmp_path, monkeypatch
     closed = []
     corpus = {"corpus_name": "基地", "storage_name": "基地", "chunk_count": 2}
 
-    monkeypatch.setattr(app_services, "CHROMA_DB_DIR", str(db_dir))
-    monkeypatch.setattr(app_services, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
-    monkeypatch.setattr(app_services, "_selected_corpora_for_package", lambda _: [corpus])
-    monkeypatch.setattr(app_services, "load_vector_db", lambda: vector_db)
-    monkeypatch.setattr(app_services, "close_vector_db", closed.append)
+    monkeypatch.setattr(package_service, "CHROMA_DB_DIR", str(db_dir))
+    monkeypatch.setattr(package_service, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
+    monkeypatch.setattr(package_service, "_selected_corpora_for_package", lambda _: [corpus])
+    monkeypatch.setattr(package_service, "load_vector_db", lambda: vector_db)
+    monkeypatch.setattr(package_service, "close_vector_db", closed.append)
 
     with pytest.raises(ValueError, match="Current workspace is incomplete"):
-        app_services.export_knowledge_package(target)
+        package_service.export_knowledge_package(target)
 
     assert closed == [vector_db]
     assert not target.exists()
@@ -149,37 +149,37 @@ def test_import_preflight_failure_does_not_open_local_db(tmp_path, monkeypatch) 
     _write_package(
         package_path,
         {
-            "package_type": app_services.PACKAGE_TYPE,
-            "package_version": app_services.PACKAGE_VERSION,
-            "embedding_model": str(app_services.COLLECTION_METADATA.get("embedding_model", "")),
+            "package_type": package_service.PACKAGE_TYPE,
+            "package_version": package_service.PACKAGE_VERSION,
+            "embedding_model": str(COLLECTION_METADATA.get("embedding_model", "")),
             "corpora": [corpus],
         },
     )
 
     monkeypatch.setattr(
-        app_services,
+        package_service,
         "inspect_knowledge_package",
         lambda _: {
             "corpora": [corpus],
             "conflicts": [],
-            "embedding_model": str(app_services.COLLECTION_METADATA.get("embedding_model", "")),
-            "local_embedding_model": str(app_services.COLLECTION_METADATA.get("embedding_model", "")),
+            "embedding_model": str(COLLECTION_METADATA.get("embedding_model", "")),
+            "local_embedding_model": str(COLLECTION_METADATA.get("embedding_model", "")),
         },
     )
-    monkeypatch.setattr(app_services, "_validate_imported_artifacts", lambda *_: None)
+    monkeypatch.setattr(package_service, "_validate_imported_artifacts", lambda *_: None)
     monkeypatch.setattr(
-        app_services,
+        package_service,
         "_load_validated_import_payloads",
         lambda *_: (_ for _ in ()).throw(ValueError("missing vectors")),
     )
     monkeypatch.setattr(
-        app_services,
+        package_service,
         "load_vector_db",
         lambda: (_ for _ in ()).throw(AssertionError("local DB must not open before preflight")),
     )
 
     with pytest.raises(ValueError, match="missing vectors"):
-        app_services.import_knowledge_package(package_path)
+        package_service.import_knowledge_package(package_path)
 
 
 def test_imported_vector_db_is_closed_when_validation_fails(tmp_path, monkeypatch) -> None:
@@ -188,11 +188,11 @@ def test_imported_vector_db_is_closed_when_validation_fails(tmp_path, monkeypatc
     vector_db = _FakeDb({"基地": {"ids": ["chunk-1"]}})
     closed = []
 
-    monkeypatch.setattr(app_services, "load_vector_db", lambda _: vector_db)
-    monkeypatch.setattr(app_services, "close_vector_db", closed.append)
+    monkeypatch.setattr(package_service, "load_vector_db", lambda _: vector_db)
+    monkeypatch.setattr(package_service, "close_vector_db", closed.append)
 
     with pytest.raises(ValueError, match="Knowledge package is incomplete"):
-        app_services._load_validated_import_payloads(
+        package_service._load_validated_import_payloads(
             imported_dir,
             [{"corpus_name": "基地", "chunk_count": 2}],
         )
@@ -201,7 +201,7 @@ def test_imported_vector_db_is_closed_when_validation_fails(tmp_path, monkeypatc
 
 
 def test_validate_imported_artifacts_rejects_chunk_count_mismatch(tmp_path) -> None:
-    chunks_dir = tmp_path / "processed" / app_services.CORPORA_DIRNAME / "基地"
+    chunks_dir = tmp_path / "processed" / package_service.CORPORA_DIRNAME / "基地"
     chunks_dir.mkdir(parents=True)
     (chunks_dir / "chunks.jsonl").write_text('{"chunk_id":"chunk-1"}\n', encoding="utf-8")
     source_dir = tmp_path / "docs" / "基地"
@@ -209,7 +209,7 @@ def test_validate_imported_artifacts_rejects_chunk_count_mismatch(tmp_path) -> N
     (source_dir / "基地.txt").write_text("text", encoding="utf-8")
 
     with pytest.raises(ValueError, match=r"manifest=2, chunks.jsonl=1"):
-        app_services._validate_imported_artifacts(
+        package_service._validate_imported_artifacts(
             tmp_path,
             [
                 {
