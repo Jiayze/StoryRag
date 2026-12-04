@@ -160,6 +160,7 @@ def retrieve_context(
                 db,
                 lexical_anchor_terms,
                 metadata_filter,
+                limit=max(safe_fetch_k * 3, 120),
             )
             _merge_candidates(candidates, exact_anchor_results, source="keyword_combo")
         except Exception:
@@ -326,7 +327,7 @@ def _rank_candidates(
             metadata["relation_types"] = relation_payload.get("relation_types", [])
         ranked.append(
             RankedChunk(
-                document=doc,
+                document=doc.model_copy(update={"metadata": metadata}),
                 distance=distance,
                 dense_score=dense_score,
                 lexical_score=lexical_score,
@@ -756,6 +757,7 @@ def _prioritize_keyword_hits(
         metadata = restore_runtime_metadata(item.document.metadata or {})
         metadata["hit_keywords"] = _hit_keywords(item.document.page_content, query_plan.keywords)
         metadata["hit_entities"] = _hit_entities(query_plan, metadata)
+        item.document = item.document.model_copy(update={"metadata": metadata})
         if metadata["hit_keywords"] or metadata["hit_entities"]:
             hits.append(item)
         else:
@@ -932,7 +934,7 @@ def _merge_candidates(
     source: str,
 ) -> None:
     for doc, distance in docs_and_scores:
-        _add_retrieval_source(doc, source)
+        doc = _with_retrieval_source(doc, source)
         key = document_key(doc)
         current = candidates.get(key)
         if current is None:
@@ -942,21 +944,19 @@ def _merge_candidates(
         current_doc, current_distance = current
         merged_sources = _merge_retrieval_sources(current_doc, doc)
         if distance is not None and (current_distance is None or distance < current_distance):
-            doc.metadata = dict(doc.metadata or {})
             doc.metadata["retrieval_sources"] = merged_sources
             candidates[key] = (doc, distance)
         else:
-            current_doc.metadata = dict(current_doc.metadata or {})
             current_doc.metadata["retrieval_sources"] = merged_sources
 
 
-def _add_retrieval_source(doc: Document, source: str) -> None:
+def _with_retrieval_source(doc: Document, source: str) -> Document:
     metadata = dict(doc.metadata or {})
     sources = metadata_list(metadata, "retrieval_sources")
     if source and source not in sources:
         sources.append(source)
     metadata["retrieval_sources"] = sources
-    doc.metadata = metadata
+    return doc.model_copy(update={"metadata": metadata})
 
 
 def _merge_retrieval_sources(*docs: Document) -> list[str]:
@@ -1063,7 +1063,7 @@ def _expand_with_adjacent_chunks(
         metadata["expanded_next_chunk_id"] = request.get("next", "")
         metadata["expansion_reason"] = request.get("reason", "")
         metadata["has_expanded_context"] = True
-        item.document.metadata = metadata
+        item.document = item.document.model_copy(update={"metadata": metadata})
         expanded_count += 1
 
     logger.info(f"Context expansion merged adjacent text into {expanded_count} primary chunks.")
@@ -1236,8 +1236,10 @@ def _exact_multi_keyword_search(
     db: Chroma,
     keywords: list[str],
     metadata_filter: dict,
+    *,
+    limit: int,
 ) -> list[tuple[Document, float | None]]:
-    """Fetch all exact co-occurrences instead of keeping only vector-nearest matches."""
+    """Fetch up to limit exact co-occurrences independently of vector similarity."""
     clauses = [{"$contains": keyword} for keyword in keywords if keyword]
     if len(clauses) < 2:
         return []
@@ -1246,6 +1248,7 @@ def _exact_multi_keyword_search(
             where=metadata_filter or None,
             where_document={"$and": clauses},
             include=["documents", "metadatas"],
+            limit=limit,
         )
     except Exception:
         return []

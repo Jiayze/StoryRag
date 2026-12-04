@@ -126,7 +126,7 @@ class _FakeCollection:
     def count(self) -> int:
         return self._count
 
-    def get(self, ids=None, where=None, where_document=None, include=None):
+    def get(self, ids=None, where=None, where_document=None, include=None, limit=None):
         # 组合关键词精确召回走这里;离线用例不需要它返回内容。
         return {"ids": [], "documents": [], "metadatas": []}
 

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import shutil
+from unittest.mock import Mock
 
 import pytest
 from chromadb.errors import InvalidArgumentError
@@ -26,6 +27,7 @@ from knowledge_base import service
 from knowledge_base.service import _remove_directory_with_retry
 from preprocessing.storage import load_corpus_result, save_aliases
 from retrieval import vectorstore
+from storage import vector_repo
 
 COLLECTION = retrieval_config.CHROMA_COLLECTION_NAME
 
@@ -363,11 +365,16 @@ def test_load_vector_db_closes_the_client_when_collection_creation_fails(tmp_pat
     # chroma 不接受的集合名 → get_or_create_collection 抛错
     monkeypatch.setattr(vectorstore, "CHROMA_COLLECTION_NAME", "bad/name/with/slashes")
     monkeypatch.setattr(vectorstore, "COLLECTION_METADATA", {"description": "x", "embedding_model": "m"})
+    close = Mock(wraps=vector_repo.close_chroma_client)
+    monkeypatch.setattr(vector_repo, "close_chroma_client", close)
 
     with pytest.raises(InvalidArgumentError):
         vectorstore.load_vector_db(str(chroma_dir))
 
-    _assert_removable(chroma_dir)
+    close.assert_called_once()
+    # Allow transient Windows locks within the same bounds as a normal rebuild.
+    _remove_directory_with_retry(chroma_dir)
+    assert not chroma_dir.exists()
 
 
 def test_read_collection_info_warns_when_metadata_is_unreadable_but_db_exists(tmp_path, caplog) -> None:
