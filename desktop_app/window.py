@@ -6,7 +6,7 @@ import traceback
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -128,6 +128,10 @@ class StoryRagWindow(QMainWindow):
         self.resize(1660, 980)
 
         self.thread_pool = QThreadPool.globalInstance()
+        # A stopped request can still hold Chroma open while it unwinds.
+        self.question_pool = QThreadPool(self)
+        self.question_pool.setMaxThreadCount(1)
+        self.foreground_worker: FunctionWorker | None = None
         self.chat_history: list[dict[str, str]] = []
         self.current_followup_options: list[dict] = []
         self.pinned_contexts: list[dict] = []
@@ -135,8 +139,7 @@ class StoryRagWindow(QMainWindow):
         self.chat_message_index = 0
         self.query_records: list[dict[str, Any]] = []
         self.pending_question: str = ""
-        self.pending_selected_contexts: list[dict] = []
-        self.pending_search_scope: dict[str, Any] = {}
+        self.pending_chat_widget: QWidget | None = None
         self.evidence_cards: list[dict[str, Any]] = []
         self.pinned_cards: list[dict[str, Any]] = []
         self.scope_catalog: dict[str, dict[str, Any]] = {}
@@ -415,10 +418,14 @@ class StoryRagWindow(QMainWindow):
         refresh_ask_models_button.clicked.connect(lambda: self.refresh_model_options(show_message=True))
         composer_buttons.addWidget(refresh_ask_models_button)
         composer_buttons.addStretch(1)
-        clear_chat_button = QPushButton("清空对话")
-        clear_chat_button.setProperty("quiet", True)
-        clear_chat_button.clicked.connect(self.clear_chat)
-        composer_buttons.addWidget(clear_chat_button)
+        self.clear_chat_button = QPushButton("清空对话")
+        self.clear_chat_button.setProperty("quiet", True)
+        self.clear_chat_button.clicked.connect(self.clear_chat)
+        composer_buttons.addWidget(self.clear_chat_button)
+        self.stop_question_button = QPushButton("停止回答")
+        self.stop_question_button.clicked.connect(self.cancel_question)
+        self.stop_question_button.hide()
+        composer_buttons.addWidget(self.stop_question_button)
         self.send_button = QPushButton("发送问题")
         self.send_button.setProperty("primary", True)
         self.send_button.setMinimumWidth(104)
@@ -443,7 +450,7 @@ class StoryRagWindow(QMainWindow):
             watched is getattr(self, "question_input", None)
             and event.type() == QEvent.MouseButtonPress
             and not self.has_corpora
-            and not self.busy
+            and not self._workspace_busy()
         ):
             self.import_files()
             return True
@@ -457,18 +464,23 @@ class StoryRagWindow(QMainWindow):
             reply = QMessageBox.question(
                 self,
                 "后台任务仍在运行",
-                "后台任务仍在运行。是否安全取消可取消的建库任务，并在其余请求结束后退出？\n\n"
+                "后台任务仍在运行。是否安全取消可取消的建库和问答任务，并在其余请求结束后退出？\n\n"
                 "已经成功的增强缓存和旧知识库结果会保留。",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
             if reply == QMessageBox.Yes:
                 self._close_after_workers = True
+                if self.pending_question:
+                    self._restore_pending_question()
+                    self.foreground_worker = None
                 cancelled_count = sum(1 for worker in self.active_workers if worker.cancel())
                 logger.info("Window close requested; cancellation sent to %d workers.", cancelled_count)
                 self._set_busy_state(True, "正在安全取消后台任务")
                 if self.build_progress_worker is not None:
                     self._handle_build_progress(0, "正在安全取消后台任务")
+                if not self.active_workers:
+                    QTimer.singleShot(0, self.close)
             event.ignore()
             return
         logging.getLogger("storyrag").removeHandler(self._log_handler)
@@ -767,13 +779,12 @@ class StoryRagWindow(QMainWindow):
             )
 
     def _handle_model_options_finished(self, worker: FunctionWorker) -> None:
-        if worker in self.active_workers:
-            self.active_workers.remove(worker)
+        self._handle_worker_finished(worker)
         if self.model_refresh_worker is worker:
             self.model_refresh_worker = None
         if self.refresh_models_button is not None:
             self.refresh_models_button.setEnabled(True)
-        if not self.busy:
+        if not self._workspace_busy():
             self.status_label.setText("就绪")
 
     def import_files(self) -> None:
@@ -975,7 +986,10 @@ class StoryRagWindow(QMainWindow):
         )
 
     def ask_question(self) -> None:
-        question = self.question_input.toPlainText().strip()
+        if self.busy or self._close_after_workers:
+            return
+        original_question = self.question_input.toPlainText()
+        question = original_question.strip()
         if not question:
             return
 
@@ -985,11 +999,10 @@ class StoryRagWindow(QMainWindow):
             QMessageBox.information(self, "未选择搜索范围", "请先在左侧至少勾选一个知识库或卷册。")
             return
         corpus_names = list(search_scope.get("corpora", []))
-        self.pending_question = question
-        self.pending_selected_contexts = list(selected_contexts)
-        self.pending_search_scope = dict(search_scope)
-        self._append_chat("user", question)
-        self.chat_history.append({"role": "user", "content": question})
+        request_history = [message.copy() for message in self.chat_history]
+        request_history.append({"role": "user", "content": question})
+        self.pending_question = original_question
+        self.pending_chat_widget = self._append_chat("user", question)
         self.question_input.clear()
 
         self._run_async(
@@ -997,15 +1010,38 @@ class StoryRagWindow(QMainWindow):
             question=question,
             corpus_names=corpus_names,
             search_scope=search_scope,
-            question_history=self.chat_history,
+            question_history=request_history,
             selected_contexts=selected_contexts,
             model=self._selected_ask_model(),
             busy_text="正在检索证据并生成回答",
-            success_handler=self._handle_answer_success,
+            success_handler=partial(self._handle_answer_success, question, search_scope, selected_contexts),
             error_title="问答失败",
+            cancellable=True,
+            is_question=True,
         )
 
+    def cancel_question(self) -> None:
+        worker = self.foreground_worker
+        if worker is None or not self.pending_question:
+            return
+        worker.cancel()
+        self._restore_pending_question()
+        self._finish_foreground("问答已停止")
+        if self.question_pool.tryTake(worker):
+            self._handle_worker_finished(worker)
+
+    def _restore_pending_question(self) -> None:
+        if not self.pending_question:
+            return
+        self.question_input.setPlainText(self.pending_question)
+        self.pending_question = ""
+        if self.pending_chat_widget is not None:
+            self._remove_chat_row(self.pending_chat_widget)
+            self.pending_chat_widget = None
+
     def clear_chat(self) -> None:
+        if self.pending_question:
+            return
         self.chat_history.clear()
         self.chat_message_index = 0
         self._clear_chat_widgets()
@@ -1105,30 +1141,34 @@ class StoryRagWindow(QMainWindow):
         self._append_log(f"建库包导入完成：{names}")
         QMessageBox.information(self, "导入完成", f"已导入知识库：{names or '未知'}")
 
-    def _handle_answer_success(self, payload: dict) -> None:
+    def _handle_answer_success(
+        self, question: str, search_scope: dict, selected_contexts: list[dict], payload: dict
+    ) -> None:
         logger.info("Desktop answer UI update started.")
         retrieval_result = payload["retrieval_result"]
         validated = payload["validated_response"]
-        self.current_followup_options = payload.get("followup_context_options", [])
-        logger.info(f"Desktop rendering {len(self.current_followup_options)} follow-up options.")
-        self._store_query_record(
-            question=self.pending_question,
-            retrieval_result=retrieval_result,
-            validated=validated,
-            followup_options=self.current_followup_options,
-            selected_contexts=self.pending_selected_contexts,
-        )
-        self._populate_followup_options(self.current_followup_options)
-
-        answer_text = validated.answer
-        self.chat_history.append({"role": "assistant", "content": answer_text})
-        self._append_chat("assistant", answer_text, blocked=validated.is_blocked)
-        self._render_answer_details(
-            retrieval_result,
-            validated,
-            selected_contexts=self.pending_selected_contexts,
-        )
-        self._render_debug_table(format_debug_table(retrieval_result.chunks))
+        record = {
+            "question": question,
+            "retrieval_result": retrieval_result,
+            "validated": validated,
+            "followup_options": list(payload.get("followup_context_options", [])),
+            "selected_contexts": selected_contexts,
+            "search_scope": search_scope,
+            "debug_rows": format_debug_table(retrieval_result.chunks),
+        }
+        self._render_query_record(record)
+        answer_row = self._append_chat("assistant", validated.answer, blocked=validated.is_blocked)
+        try:
+            self._store_query_record(record)
+        except Exception:
+            self._remove_chat_row(answer_row)
+            raise
+        self.chat_history.extend([
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": validated.answer},
+        ])
+        self.pending_question = ""
+        self.pending_chat_widget = None
         self._append_log("问答完成，已刷新证据与调试面板。")
 
     def _run_async(
@@ -1140,13 +1180,14 @@ class StoryRagWindow(QMainWindow):
         error_title: str,
         progress_title: str | None = None,
         cancellable: bool = False,
+        is_question: bool = False,
         **kwargs,
     ) -> None:
-        if self.busy:
+        if self.busy or self._close_after_workers or (not is_question and self._workspace_busy()):
             return
-        self.busy = True
-        self._set_busy_state(True, busy_text)
         worker = FunctionWorker(fn, *args, cancellable=cancellable, **kwargs)
+        self.foreground_worker = worker
+        self._set_busy_state(True, busy_text)
         if progress_title:
             worker.kwargs["progress_callback"] = (
                 lambda percent, message="", _worker=worker: _worker._emit("progress", int(percent), str(message))
@@ -1155,20 +1196,28 @@ class StoryRagWindow(QMainWindow):
             self.build_progress_worker = worker
             self._show_build_progress(progress_title, busy_text)
         self.active_workers.append(worker)
-        worker.signals.result.connect(partial(self._handle_worker_success, success_handler))
-        worker.signals.error.connect(partial(self._handle_worker_error, error_title))
-        worker.signals.cancelled.connect(self._handle_worker_cancelled)
+        worker.signals.result.connect(partial(self._handle_worker_success, worker, success_handler))
+        worker.signals.error.connect(partial(self._handle_worker_error, worker, error_title))
+        worker.signals.cancelled.connect(partial(self._handle_worker_cancelled, worker))
         worker.signals.finished.connect(partial(self._handle_worker_finished, worker))
-        self.thread_pool.start(worker)
+        pool = self.question_pool if is_question else self.thread_pool
+        pool.start(worker)
 
-    def _handle_worker_success(self, success_handler, result) -> None:
+    def _handle_worker_success(self, worker: FunctionWorker, success_handler, result) -> None:
+        if worker is not self.foreground_worker:
+            return
         logger.info("Desktop worker success signal received.")
-        self._set_busy_state(False, "就绪")
-        if self.build_progress_worker is not None:
+        question_running = bool(self.pending_question)
+        if not question_running:
+            self._finish_foreground("就绪")
+        if self.build_progress_worker is worker:
             self._finish_build_progress(True, "处理完成")
         try:
             success_handler(result)
         except Exception:
+            if question_running:
+                self._restore_pending_question()
+                self._finish_foreground("就绪")
             traceback_text = traceback.format_exc()
             self._append_log(traceback_text)
             QMessageBox.critical(
@@ -1176,27 +1225,43 @@ class StoryRagWindow(QMainWindow):
                 "界面更新失败",
                 traceback_text.splitlines()[-1] if traceback_text else "未知错误",
             )
+        else:
+            if question_running:
+                self._finish_foreground("就绪")
 
-    def _handle_worker_error(self, title: str, traceback_text: str) -> None:
+    def _handle_worker_error(self, worker: FunctionWorker, title: str, traceback_text: str) -> None:
+        if worker is not self.foreground_worker:
+            return
         logger.error("Desktop worker error signal received.")
-        self._set_busy_state(False, "就绪")
+        self._restore_pending_question()
+        self._finish_foreground("就绪")
         self._append_log(traceback_text)
-        if self.build_progress_worker is not None:
+        if self.build_progress_worker is worker:
             self._finish_build_progress(False, traceback_text.splitlines()[-1] if traceback_text else "处理失败")
         QMessageBox.critical(self, title, traceback_text.splitlines()[-1] if traceback_text else "未知错误")
 
-    def _handle_worker_cancelled(self, message: str) -> None:
+    def _handle_worker_cancelled(self, worker: FunctionWorker, message: str) -> None:
+        if worker is not self.foreground_worker:
+            return
         logger.info("Desktop worker cancelled: %s", message)
-        self._set_busy_state(False, "已取消")
+        self._restore_pending_question()
+        self._finish_foreground("已取消")
         self._append_log(message or "后台任务已安全取消。")
-        if self.build_progress_worker is not None:
+        if self.build_progress_worker is worker:
             self._finish_build_progress(False, "任务已取消，旧知识库结果已保留")
 
+    def _finish_foreground(self, text: str) -> None:
+        self.foreground_worker = None
+        if not self._close_after_workers:
+            self._set_busy_state(False, text)
+
     def _handle_worker_finished(self, worker: FunctionWorker) -> None:
-        if worker in self.active_workers:
-            self.active_workers.remove(worker)
+        if worker not in self.active_workers:
+            return
+        self.active_workers.remove(worker)
         if self.build_progress_worker is worker:
             self.build_progress_worker = None
+        self._sync_workspace_actions()
         logger.info(f"Desktop worker finished. active_workers={len(self.active_workers)}")
         if self._close_after_workers and not self.active_workers:
             QTimer.singleShot(0, self.close)
@@ -1221,15 +1286,26 @@ class StoryRagWindow(QMainWindow):
         self.busy = busy
         self.status_label.setText(text)
         self.send_button.setEnabled(not busy)
-        self.import_button.setEnabled(not busy)
-        self.incremental_button.setEnabled(not busy)
-        self.export_package_button.setEnabled(not busy)
-        self.import_package_button.setEnabled(not busy)
-        self.rebuild_button.setEnabled(not busy)
-        self.alias_button.setEnabled(not busy)
+        question_running = bool(self.pending_question)
+        self.question_input.setReadOnly(question_running)
+        self.clear_chat_button.setEnabled(not question_running)
+        self.stop_question_button.setVisible(question_running)
+        self._sync_workspace_actions()
+
+    def _workspace_busy(self) -> bool:
+        return self.busy or any(worker is not self.model_refresh_worker for worker in self.active_workers)
+
+    def _sync_workspace_actions(self) -> None:
+        enabled = not self._workspace_busy()
+        self.import_button.setEnabled(enabled)
+        self.incremental_button.setEnabled(enabled)
+        self.export_package_button.setEnabled(enabled)
+        self.import_package_button.setEnabled(enabled)
+        self.rebuild_button.setEnabled(enabled)
+        self.alias_button.setEnabled(enabled)
         self._sync_volume_actions()
         if self.save_settings_button is not None:
-            self.save_settings_button.setEnabled(not busy)
+            self.save_settings_button.setEnabled(enabled)
 
     def _sync_debug_tab_visibility(self) -> None:
         if self.right_tabs is None or self.debug_tab is None:
@@ -1294,50 +1370,31 @@ class StoryRagWindow(QMainWindow):
         self._update_scope_warning()
         self._update_question_placeholder()
 
-    def _store_query_record(
-        self,
-        *,
-        question: str,
-        retrieval_result,
-        validated,
-        followup_options: list[dict],
-        selected_contexts: list[dict],
-    ) -> None:
-        record = {
-            "question": question or retrieval_result.query,
-            "retrieval_result": retrieval_result,
-            "validated": validated,
-            "followup_options": list(followup_options),
-            "selected_contexts": list(selected_contexts),
-            "debug_rows": format_debug_table(retrieval_result.chunks),
-        }
+    def _store_query_record(self, record: dict) -> None:
+        question = _truncate_ui_text(record["question"].replace("\n", " "), 80)
+        chunk_count = len(record["followup_options"])
+        row = len(self.query_records)
+        with QSignalBlocker(self.query_record_list):
+            self.query_record_list.addItem(f"{row + 1}. {question}  ({chunk_count} chunks)")
+            self.query_record_list.setCurrentRow(row)
         self.query_records.append(record)
-        self._refresh_query_record_list(select_last=True)
-
-    def _refresh_query_record_list(self, *, select_last: bool = False) -> None:
-        self.query_record_list.blockSignals(True)
-        self.query_record_list.clear()
-        for index, record in enumerate(self.query_records, start=1):
-            question = _truncate_ui_text(str(record.get("question", "")).replace("\n", " "), 80)
-            chunk_count = len(record.get("followup_options", []))
-            self.query_record_list.addItem(f"{index}. {question}  ({chunk_count} chunks)")
-        self.query_record_list.blockSignals(False)
-        if select_last and self.query_records:
-            self.query_record_list.setCurrentRow(len(self.query_records) - 1)
 
     def restore_query_record(self, row: int) -> None:
         if row < 0 or row >= len(self.query_records):
             return
-        record = self.query_records[row]
-        self.current_followup_options = list(record.get("followup_options", []))
-        self._populate_followup_options(self.current_followup_options)
+        self._render_query_record(self.query_records[row])
+        self._append_log(f"Restored query record #{row + 1}.")
+
+    def _render_query_record(self, record: dict) -> None:
         self._render_answer_details(
             record["retrieval_result"],
             record["validated"],
-            selected_contexts=record.get("selected_contexts", []),
+            selected_contexts=record["selected_contexts"],
+            search_scope=record["search_scope"],
         )
-        self._render_debug_table(record.get("debug_rows", []))
-        self._append_log(f"Restored query record #{row + 1}.")
+        self._render_debug_table(record["debug_rows"])
+        self._populate_followup_options(record["followup_options"])
+        self.current_followup_options = list(record["followup_options"])
 
     def _clear_query_records(self) -> None:
         self.query_records.clear()
@@ -1458,10 +1515,10 @@ class StoryRagWindow(QMainWindow):
                 )
         self.pinned_summary_label.setText(f"已固定证据 {len(self.pinned_contexts)} 条")
 
-    def _render_answer_details(self, retrieval_result, validated, *, selected_contexts: list[dict] | None = None) -> None:
-        selected_context_text = format_selected_contexts(
-            self._selected_context_payloads() if selected_contexts is None else selected_contexts
-        )
+    def _render_answer_details(
+        self, retrieval_result, validated, *, selected_contexts: list[dict], search_scope: dict
+    ) -> None:
+        selected_context_text = format_selected_contexts(selected_contexts)
         selected_context_text = _truncate_ui_text(selected_context_text, 12000)
         parts = [
             f"<b>Knowledge Related:</b> {html.escape(str(validated.is_related))}",
@@ -1470,7 +1527,7 @@ class StoryRagWindow(QMainWindow):
             f"<b>Answer Mode:</b> {html.escape(validated.answer_mode)}",
             f"<b>Reason:</b> {html.escape(validated.reason)}",
             f"<b>Evidence Quotes:</b> {html.escape(' | '.join(validated.evidence_quotes) if validated.evidence_quotes else '无')}",
-            f"<b>Search Scope:</b> {html.escape(_format_search_scope(self.pending_search_scope or self._selected_search_scope()))}",
+            f"<b>Search Scope:</b> {html.escape(_format_search_scope(search_scope))}",
             f"<b>Core Question:</b> {html.escape(retrieval_result.query_plan.core_question)}",
             f"<b>Retrieval Focus:</b> {html.escape(retrieval_result.query_plan.retrieval_focus)}",
             f"<b>Retrieval Query:</b> {html.escape(retrieval_result.retrieval_query)}",
@@ -1498,7 +1555,7 @@ class StoryRagWindow(QMainWindow):
         for col_index in range(len(headers)):
             self.debug_table.setColumnWidth(col_index, 140)
 
-    def _append_chat(self, role: str, text: str, *, blocked: bool = False) -> None:
+    def _append_chat(self, role: str, text: str, *, blocked: bool = False) -> QWidget:
         self.chat_message_index += 1
         row = QWidget()
         row_layout = QHBoxLayout(row)
@@ -1533,6 +1590,13 @@ class StoryRagWindow(QMainWindow):
 
         self.chat_layout.insertWidget(max(0, self.chat_layout.count() - 1), row)
         self.chat_scroll.verticalScrollBar().setValue(self.chat_scroll.verticalScrollBar().maximum())
+        return row
+
+    def _remove_chat_row(self, row: QWidget) -> None:
+        self.chat_layout.removeWidget(row)
+        row.hide()
+        row.deleteLater()
+        self.chat_message_index -= 1
 
     def _chat_bubble_max_width(self) -> int:
         if not hasattr(self, "chat_scroll"):
@@ -1723,7 +1787,7 @@ class StoryRagWindow(QMainWindow):
 
     def _sync_volume_actions(self) -> None:
         if hasattr(self, "delete_volumes_button"):
-            self.delete_volumes_button.setEnabled(bool(self._selected_volume_items()) and not self.busy)
+            self.delete_volumes_button.setEnabled(bool(self._selected_volume_items()) and not self._workspace_busy())
 
     def _handle_volume_rows_moved(self, parent, _start: int, _end: int, _destination, _row: int) -> None:
         if parent != _destination:
