@@ -77,6 +77,8 @@ class RetrievalResult:
     keywords: list[str]
     query_plan: QueryPlan
     chunks: list[RankedChunk]
+    prompt_chunks: list[RankedChunk] | None = None
+    route_evidence: list[list[str]] = field(default_factory=list)
 
     @property
     def context_text(self) -> str:

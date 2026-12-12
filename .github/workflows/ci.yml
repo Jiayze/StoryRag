@@ -31,5 +31,5 @@ jobs:
       - name: Compile
         run: python -m compileall app.py app_services.py build_db.py build_desktop_exe.py core desktop_app knowledge_base llm preprocessing qa retrieval storage run_desktop.py
 
-      - name: Tests
-        run: python -m pytest tests/unit tests/integration
+      - name: Offline tests
+        run: python -m pytest tests/unit tests/integration tests/eval_runners

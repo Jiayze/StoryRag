@@ -107,14 +107,15 @@ def analyze_query(
     model: str | None = None,
     corpus_names: list[str] | None = None,
     use_llm_enrichment: bool | None = None,
+    restrict_to_query: bool = False,
     cancel_event: Event | None = None,
 ) -> QueryPlan:
     raise_if_cancelled(cancel_event)
     query = query.strip()
-    relevant_aliases = relevant_alias_entries(query, corpus_names or [])
+    relevant_aliases = [] if restrict_to_query else relevant_alias_entries(query, corpus_names or [])
     alias_terms = [(item["alias"], item["canonical"]) for item in relevant_aliases]
     alias_values = [value for pair in alias_terms for value in pair]
-    known_names = load_known_person_names(corpus_names)
+    known_names = [] if restrict_to_query else load_known_person_names(corpus_names)
     core_question = query
     retrieval_focus = query
     premise_claims: list[str] = []

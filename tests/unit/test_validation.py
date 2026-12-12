@@ -1,7 +1,12 @@
 from __future__ import annotations
 
-from llm.schemas import ServiceResponse
-from llm.validation import enforce_grounding, mark_low_confidence, quotes_supported_by_context
+from types import SimpleNamespace
+
+import pytest
+
+from llm.answering import get_validated_response
+from llm.schemas import EvidenceClaim, ServiceResponse
+from llm.validation import enforce_grounding, mark_low_confidence, quote_span, quotes_supported_by_context
 
 
 def test_mark_low_confidence_keeps_answer_without_redundant_labels() -> None:
@@ -62,6 +67,61 @@ def test_prior_claim_outside_quote_remains_blocked():
     assert response.is_blocked
 
 
+def _claim(answer, quote, identifier="E1", claim=None):
+    return ServiceResponse(
+        is_related=True, answer=answer, reason="原文", evidence_quotes=[quote],
+        evidence_claims=[EvidenceClaim(claim=claim or answer, quote=quote, evidence_id=identifier)],
+    )
+
+
+def test_explicit_binding_handles_identical_lines_and_unicode_offsets():
+    quote = "你回来了吗？"
+    passage = "🔑 她问：“你回\n来了吗?”"
+    answer = _claim("她问对方是否回来。", quote, "E2")
+    result = enforce_grounding(answer, [quote, passage], bind_claims=True)
+    assert not result.is_blocked
+    item, = result.citations
+    assert item.evidence_id == "E2"
+    assert passage[item.start:item.end] == "你回\n来了吗?"
+    assert quote_span("“你回来了吗？”", passage) == (item.start, item.end)
+    assert quote_span("你回吗", passage) is None
+
+
+@pytest.mark.parametrize("identifier", ["E2", "E9", "E0", "first", "E-1"])
+def test_correct_quote_only_in_another_passage_is_not_bound(identifier):
+    answer = _claim("他离开了。", "他离开了。", identifier)
+    result = enforce_grounding(answer, ["他离开了。", "他们还在。"], bind_claims=True)
+    assert result.is_blocked and not result.citations
+
+
+@pytest.mark.parametrize(("quote", "reversed_claim"), [
+    ("林岚把钥匙交给了周明。", "周明把钥匙交给了林岚。"),
+    ("林岚说：“回家吧。”", "周明说：“回家吧。”"),
+    ("林岚比周明先到达。", "周明比林岚先到达。"),
+])
+def test_explicit_reversals_are_downgraded_even_with_matching_quotes(quote, reversed_claim):
+    assert enforce_grounding(_claim(reversed_claim, quote), [quote], bind_claims=True).is_blocked
+    assert not enforce_grounding(_claim(quote, quote), [quote], bind_claims=True).is_blocked
+
+
+def test_uncovered_extra_fact_and_ambiguous_unlabelled_citation_are_rejected():
+    text = "周明离开了。"
+    answer = _claim(text + "他去了英国。", text, claim=text)
+    assert enforce_grounding(answer, [text], bind_claims=True).is_blocked
+    legacy = ServiceResponse(is_related=True, answer=text, reason="原文", evidence_quotes=[text])
+    assert enforce_grounding(legacy, [text, text], bind_claims=True).is_blocked
+
+
 def test_unsupported_quote_with_prior_signal_remains_blocked():
     response = _grounded("他说“我知道你去过英国。”", '他说：“我知道你会的。”', ['“我知道你会的。”'])
     assert response.is_blocked
+
+
+def test_interactive_abstention_cannot_smuggle_an_unverified_answer():
+    content = ServiceResponse(is_related=True, answer="未经核验的断言", reason="未经核验的理由",
+                              answer_mode="insufficient", evidence_quotes=["未经核验的引文"]).model_dump_json()
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: reply)))
+    result = get_validated_response(client, [], evidence_texts=["书中的正文。"], raise_on_error=True)
+    assert result.answer_mode == "insufficient" and result.is_blocked
+    assert "没有足够证据" in result.answer and "未经核验" not in result.model_dump_json()

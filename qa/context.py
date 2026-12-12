@@ -6,11 +6,13 @@ from langchain_core.documents import Document
 
 from core.text import append_without_overlap
 from retrieval import RankedChunk, format_context
+from retrieval.formatting import ranked_evidence_text
 from retrieval.metadata import metadata_list, restore_runtime_metadata
 
 
-def build_followup_context_options(chunks: list[RankedChunk]) -> list[dict[str, Any]]:
-    chunks = _merge_contiguous_evidence_chunks(chunks)
+def build_followup_context_options(chunks: list[RankedChunk], *, merge: bool = True) -> list[dict[str, Any]]:
+    if merge:
+        chunks = _merge_contiguous_evidence_chunks(chunks)
     options: list[dict[str, Any]] = []
     for index, chunk in enumerate(chunks, start=1):
         metadata = restore_runtime_metadata(dict(chunk.document.metadata or {}))
@@ -27,11 +29,12 @@ def build_followup_context_options(chunks: list[RankedChunk]) -> list[dict[str, 
             context_role = "merged_context"
             context_role_label = "Merged Evidence"
         label = f"{source} / {chapter} / chunk {chunk_index}"
-        payload_text = expanded_context_text or chunk.document.page_content
+        payload_text = ranked_evidence_text(chunk)
         preview = payload_text.strip().replace("\n", " ")
         options.append(
             {
                 "option_id": str(metadata.get("chunk_id") or f"chunk-{index}"),
+                "evidence_id": f"E{index}",
                 "label": label,
                 "preview": preview[:220],
                 "page_content": payload_text,

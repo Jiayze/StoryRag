@@ -32,7 +32,7 @@ from .config import (
     DEFAULT_SUMMARY_WEIGHT,
     DEFAULT_TOP_K,
 )
-from .metadata import metadata_list, restore_runtime_metadata
+from .metadata import metadata_list, restore_runtime_metadata, verified_expansion_bounds
 from .models import QueryPlan, RankedChunk, RankingWeights, RetrievalResult
 from .query import (
     analyze_query,
@@ -41,6 +41,7 @@ from .query import (
     load_relation_index,
     relation_intent_types,
 )
+from .reading import in_scope, limit_filter, reading_limit
 from .reranking import rerank_documents
 from .utils import char_grams, document_key, normalize_for_lexical, too_similar
 from .vectorstore import (
@@ -89,12 +90,14 @@ def retrieve_context(
     if diagnostics is not None:
         diagnostics.clear()
     scope_corpora = _scope_corpus_names(search_scope) or (corpus_names or [])
+    limited = reading_limit(search_scope) is not None
     query_plan = query_plan or analyze_query(
         query,
         max_keywords=max_keywords,
         model=model,
         corpus_names=scope_corpora,
         use_llm_enrichment=use_llm_enrichment,
+        restrict_to_query=limited,
         cancel_event=cancel_event,
     )
     raise_if_cancelled(cancel_event)
@@ -111,7 +114,9 @@ def retrieve_context(
     safe_fetch_k = min(max(fetch_k, top_k), collection_count)
     safe_keyword_fetch_k = min(keyword_fetch_k, collection_count)
     candidates: dict[str, tuple[Document, float | None]] = {}
-    metadata_filter = _search_scope_filter(search_scope) or _corpus_filter(corpus_names or [])
+    metadata_filter = _and_filter([
+        _search_scope_filter(search_scope) or _corpus_filter(corpus_names or []), limit_filter(search_scope)
+    ])
     has_manual_volume_filter = _has_manual_volume_filter(search_scope)
     query_embedding = embed_query_once(db, query_plan.retrieval_query)
     raise_if_cancelled(cancel_event)
@@ -176,6 +181,9 @@ def retrieve_context(
         except Exception:
             logger.warning("组合关键词检索失败,跳过该路召回", exc_info=True)
 
+    if limited:
+        # Filter before reranking, even when a backend does not honor its filter.
+        candidates = {key: pair for key, pair in candidates.items() if in_scope(pair[0].metadata, search_scope)}
     if diagnostics is not None:
         diagnostics["merged_candidates"] = [
             str(doc.metadata.get("chunk_id") or doc.id or "") for doc, _ in candidates.values()
@@ -195,7 +203,7 @@ def retrieve_context(
         max_distance=max_distance,
         lexical_anchor_terms=lexical_anchor_terms,
         event_signal_terms=event_signal_terms,
-        relation_index=load_relation_index(scope_corpora),
+        relation_index={} if limited else load_relation_index(scope_corpora),
         rerank_enabled=rerank_enabled,
         rerank_weight=rerank_weight,
         rerank_top_n=rerank_top_n,
@@ -222,7 +230,9 @@ def retrieve_context(
     if expand_neighbors is None:
         expand_neighbors = get_settings().expand_neighbors
     if expand_neighbors:
-        ranked = _expand_with_adjacent_chunks(db, ranked, query=query, top_k=top_k, model=model)
+        ranked = _expand_with_adjacent_chunks(
+            db, ranked, query=query, top_k=top_k, model=model, search_scope=search_scope,
+        )
     raise_if_cancelled(cancel_event)
     if diagnostics is not None:
         diagnostics["final_output"] = _diagnostic_ids(ranked)
@@ -995,6 +1005,7 @@ def _expand_with_adjacent_chunks(
     query: str,
     top_k: int,
     model: str | None = None,
+    search_scope: dict | None = None,
 ) -> list[RankedChunk]:
     if not ranked:
         return ranked
@@ -1059,7 +1070,7 @@ def _expand_with_adjacent_chunks(
 
     fetched_by_id = {
         str(restore_runtime_metadata(doc.metadata or {}).get("chunk_id", "")).strip(): doc
-        for doc in fetched
+        for doc in fetched if in_scope(doc.metadata, search_scope)
     }
     expanded_count = 0
     for item in ranked:
@@ -1078,8 +1089,10 @@ def _expand_with_adjacent_chunks(
         if not merged_text or merged_text.strip() == item.document.page_content.strip():
             continue
         metadata["expanded_context_text"] = merged_text
-        metadata["expanded_prev_chunk_id"] = request.get("prev", "")
-        metadata["expanded_next_chunk_id"] = request.get("next", "")
+        parts = [(doc.metadata, doc.page_content) for doc in (prev_doc, item.document, next_doc) if doc is not None]
+        metadata.update(verified_expansion_bounds(merged_text, parts))
+        metadata["expanded_prev_chunk_id"] = request.get("prev", "") if prev_doc else ""
+        metadata["expanded_next_chunk_id"] = request.get("next", "") if next_doc else ""
         metadata["expansion_reason"] = request.get("reason", "")
         metadata["has_expanded_context"] = True
         item.document = item.document.model_copy(update={"metadata": metadata})

@@ -308,3 +308,44 @@ def test_workspace_worker_still_completes(qa_window, qt_app):
     assert window.send_button.isEnabled()
     assert window.rebuild_button.isEnabled()
     assert window.chat_history == HISTORY
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "json", "empty", "insufficient"])
+@pytest.mark.parametrize("multi", [False, True])
+def test_model_failure_reaches_real_window_without_committing(qa_window, qt_app, monkeypatch, block_modal_dialogs, outcome, multi):
+    from qa import decomposition, service
+    from retrieval.models import QuerySubQuestion, RetrievalResult
+
+    plan = SimpleNamespace(core_question="问题", query_modes=("fact",), retrieval_focus="问题", premise_claims=[],
+                           should_decompose=multi, sub_questions=[QuerySubQuestion("甲", "甲？"), QuerySubQuestion("乙", "乙？")])
+    monkeypatch.setattr(decomposition, "analyze_query", lambda *a, **kw: plan)
+    monkeypatch.setattr(decomposition, "relevant_alias_entries", lambda *a: [])
+    monkeypatch.setattr(decomposition, "retrieve_context", lambda *a, **kw: RetrievalResult("问", "问", [], plan, []))
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if outcome == "timeout":
+            raise TimeoutError("PRIVATE_PROVIDER_ERROR_BODY")
+        body = {
+            "json": "PRIVATE_PROVIDER_INVALID_JSON",
+            "empty": '{"answer": "", "reason":"", "is_related":true}',
+            "insufficient": '{"answer":"没有足够证据。","reason":"未检索到原文","answer_mode":"insufficient","is_related":false}',
+        }[outcome]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=body))])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(window_module, "ask_story_question", lambda **kw: service.ask_story_question(client=client, vector_db=object(), **kw))
+    send_question(qa_window)
+    assert qa_window.question_pool.waitForDone(5000)
+    qt_app.processEvents()
+    if outcome == "insufficient":
+        assert len(calls) == 1
+        assert len(qa_window.query_records) == 1
+        assert "没有足够证据" in qa_window.chat_history[-1]["content"]
+        assert not block_modal_dialogs
+    else:
+        assert len(calls) == 2
+        assert_restored(qa_window)
+        assert [name for name, _ in block_modal_dialogs] == ["critical"]
+        assert "PRIVATE_PROVIDER" not in str(block_modal_dialogs)

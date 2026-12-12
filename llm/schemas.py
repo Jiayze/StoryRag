@@ -2,10 +2,29 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
+
+
+class EvidenceClaim(BaseModel):
+    claim: str
+    evidence_id: str
+    quote: str
+
+
+class Citation(EvidenceClaim):
+    start: int
+    end: int
 
 
 class ServiceResponse(BaseModel):
+    evidence_claims: list[EvidenceClaim] = Field(default_factory=list)
+    # Never accept provider-supplied offsets as verified evidence.
+    _citations: list[Citation] = PrivateAttr(default_factory=list)
+
+    @property
+    def citations(self) -> list[Citation]:
+        return self._citations
+
     is_related: bool = Field(description="Whether the retrieved content is relevant to the user question.")
     answer: str = Field(description="Answer grounded only in the provided internal evidence.")
     reason: str = Field(description="Short explanation for the answer and relevance judgment.")

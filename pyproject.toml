@@ -24,6 +24,8 @@ late-chunking = [
 ]
 dev = [
     "pytest>=8.0",
+    "numpy>=1.26",
+    "jieba==0.42.1",
     "ruff>=0.8",
     "pyright>=1.1.400,<2",
 ]
@@ -56,7 +58,10 @@ ignore = ["E501"]
 combine-as-imports = true
 
 [tool.pyright]
-include = ["core", "env_loader.py", "llm/schemas.py"]
+include = [
+    "core", "env_loader.py", "llm/schemas.py",
+    "retrieval/reading.py", "qa/evidence.py", "eval/runners/compare_prompt_evidence.py",
+]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"
 

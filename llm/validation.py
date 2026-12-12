@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from .schemas import ServiceResponse
+from .schemas import Citation, EvidenceClaim, ServiceResponse
+
+UNVERIFIED_QUOTE = "模型提供的证据片段无法在检索上下文中直接校验。"
+UNVERIFIED_CLAIM = "回答结论与指定的证据编号、原句或人物关系无法对应。"
 
 FALSE_SIGNAL_PATTERNS = (
     "根据全书",
@@ -28,7 +31,9 @@ def enforce_grounding(
     evidence_texts: Sequence[str],
     *,
     allow_open_ended: bool = False,
+    bind_claims: bool = False,
 ) -> ServiceResponse:
+    validated_data.citations.clear()
     evidence = tuple(normalize_text(text) for text in evidence_texts if text.strip())
     if not any(evidence):
         return mark_low_confidence(validated_data, "检索上下文为空，无法提供可校验的证据。")
@@ -75,7 +80,7 @@ def enforce_grounding(
             if not allow_open_ended:
                 return mark_low_confidence(
                     validated_data,
-                    "模型提供的证据片段无法在检索上下文中直接校验。",
+                    UNVERIFIED_QUOTE,
                 )
             validated_data.reason = _append_guardrail_note(
                 validated_data.reason,
@@ -91,7 +96,83 @@ def enforce_grounding(
             "模型识别出前提有误，但没有给出基于证据的纠正说明。",
         )
 
+    if validated_data.answer_mode != "insufficient":
+        if any(_contradicts(quote, validated_data.answer) for quote in quotes):
+            return mark_low_confidence(validated_data, UNVERIFIED_CLAIM)
+        if validated_data.evidence_claims or bind_claims and not allow_open_ended:
+            citations = _bind_claims(validated_data, evidence_texts)
+            if not citations:
+                return mark_low_confidence(validated_data, UNVERIFIED_CLAIM)
+            validated_data.citations.extend(citations)
     return validated_data
+
+
+def quote_span(quote: str, passage: str) -> tuple[int, int] | None:
+    """Offsets are Unicode code points in the original passage, never normalized text."""
+    needle = normalize_text(quote)
+    if len(needle) >= 2 and needle[0] in {"'", '"'} and needle[-1] == needle[0]:
+        needle = needle[1:-1]
+    if not needle:
+        return None
+    start = normalize_text(passage).find(needle)
+    if start == -1:
+        return None
+    positions = [i for i, char in enumerate(passage) if not char.isspace()]
+    return positions[start], positions[start + len(needle) - 1] + 1
+
+
+def _bind_claims(response: ServiceResponse, passages: Sequence[str]) -> list[Citation]:
+    claims = list(response.evidence_claims)
+    if not claims:
+        # Compatible extractive answers are safe to bind only when every quote is unambiguous.
+        for quote in response.evidence_quotes:
+            indices = [i for i, passage in enumerate(passages, 1) if quote_span(quote, passage)]
+            if len(indices) != 1 or normalize_text(response.answer) not in normalize_text(quote):
+                return []
+            claims.append(EvidenceClaim(claim=response.answer, quote=quote, evidence_id=f"E{indices[0]}"))
+    if {normalize_text(item.quote) for item in claims} != {normalize_text(q) for q in response.evidence_quotes}:
+        return []
+    citations = []
+    answer = normalize_text(response.answer)
+    covered = [False] * len(answer)
+    for item in claims:
+        identifier = re.fullmatch(r"E([1-9]\d{0,5})", item.evidence_id.strip())
+        if not identifier or (index := int(identifier[1])) > len(passages):
+            return []
+        claim = normalize_text(item.claim)
+        pos = answer.find(claim)
+        span = quote_span(item.quote, passages[index - 1])
+        if not span or not claim or pos < 0 or _contradicts(item.quote, item.claim):
+            return []
+        covered[pos : pos + len(claim)] = [True] * len(claim)
+        citations.append(Citation(claim=item.claim, evidence_id=f"E{index}", quote=item.quote, start=span[0], end=span[1]))
+    if any(char.isalnum() and not covered[i] for i, char in enumerate(answer)):
+        return []
+    return citations
+
+
+def _contradicts(quote: str, answer: str) -> bool:
+    """Recognize a few explicit reversals. This is not a general entailment check."""
+    text = normalize_text(quote)
+    if text.startswith('"') and text.endswith('"'):
+        text = text[1:-1]
+    claim = normalize_text(answer)
+    name = r"[\u3400-\u9fff]{2,4}"
+    for pattern in (
+        rf"({name})(把[^,。!?:;]{{1,16}}?(?:交给|递给|送给|借给|还给)了?)({name})",
+        rf"({name})(比)({name})((?:更早|更晚|先|晚|早)[^,。!?:;]{{1,12}})",
+    ):
+        match = re.fullmatch(pattern + r"[。.!?]?", text)
+        if match and match[1] != match[3]:
+            reversed_text = match[3] + match[2] + match[1] + (match[4] if match.lastindex == 4 else "")
+            if re.fullmatch(re.escape(reversed_text) + r"[。.!?]?", claim):
+                return True
+    spoken = re.fullmatch(rf'({name})(?:说|回答|喊道):?"([^"]+)"[。.!?]?', text)
+    if spoken:
+        speaker = re.match(rf'^({name})(?:说|回答|喊道):?"([^"]+)"', claim)
+        if speaker and speaker[2] == spoken[2] and speaker[1] != spoken[1]:
+            return True
+    return False
 
 
 def mark_low_confidence(validated_data: ServiceResponse, reason: str) -> ServiceResponse:
