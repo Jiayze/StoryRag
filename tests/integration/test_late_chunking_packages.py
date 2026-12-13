@@ -32,7 +32,7 @@ LATE_SIGNATURE = {
 def _write_package(path, signature: dict) -> None:
     manifest = {
         "package_type": package_service.PACKAGE_TYPE,
-        "package_version": package_service.PACKAGE_VERSION,
+        "package_version": 1,  # These legacy fixtures use the stored Chroma collection.
         "corpora": [{"corpus_name": "测试库", "chunk_count": 2}],
         **signature,
     }

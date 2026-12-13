@@ -32,7 +32,7 @@ from retrieval import (
 from storage.artifact_store import ArtifactStore
 from storage.vector_repo import ChromaRepository
 
-from .portable import prepare_import, stage_package
+from .portable import prepare_import, read_vectors, stage_package
 from .service import DOC_DIR
 from .transactions import (
     BookChange,
@@ -54,7 +54,7 @@ logger = get_logger(__name__)
 
 PACKAGE_MANIFEST_NAME = "storyrag_package_manifest.json"
 PACKAGE_TYPE = "storyrag_kb_package"
-PACKAGE_VERSION = 1
+PACKAGE_VERSION = 2
 MAX_PACKAGE_MANIFEST_BYTES = 16 << 20
 
 
@@ -237,10 +237,13 @@ def _import_package(zip_path: str | Path, *, overwrite_corpora: bool, cancel_eve
 
         _validate_imported_artifacts(temp_dir, corpora)
         raise_if_cancelled(cancel_event)
-        package_collection = read_collection_info(temp_dir / "chroma_db")
-        if package_collection.available and _collection_embedding_signature(package_collection) != package_signature:
-            raise ValueError("Package embedding metadata does not match its stored vector collection.")
-        imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
+        if info.get("manifest", {}).get("package_version", 1) == 1:
+            package_collection = read_collection_info(temp_dir / "chroma_db")
+            if package_collection.available and _collection_embedding_signature(package_collection) != package_signature:
+                raise ValueError("Package embedding metadata does not match its stored vector collection.")
+            imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
+        else:
+            imported_payloads = read_vectors(temp_dir, corpora, package_signature, cancel_event)
         prepare_import(temp_dir, corpora, imported_payloads, DOC_DIR)
         raise_if_cancelled(cancel_event)
         for name in corpus_names:
@@ -318,6 +321,9 @@ def _read_package_manifest(zip_path: Path) -> dict[str, Any]:
         raise ValueError("Invalid zip file.") from exc
     if not isinstance(payload, dict) or payload.get("package_type") != PACKAGE_TYPE:
         raise ValueError("This is not a StoryRAG knowledge package.")
+    version = payload.get("package_version", 1)
+    if type(version) is not int or version not in (1, PACKAGE_VERSION):
+        raise ValueError("Unsupported StoryRAG knowledge package version.")
     return payload
 
 

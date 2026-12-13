@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import math
 import shutil
+import struct
+from base64 import b64decode, b64encode
 from pathlib import Path
 from threading import Event
 
@@ -15,10 +19,68 @@ from preprocessing.storage import (
     persist_corpus_result,
     save_aliases,
 )
-from retrieval import CHROMA_COLLECTION_NAME, COLLECTION_CONFIGURATION, close_vector_db
-from storage.vector_repo import ChromaRepository
 
 from .transactions import assert_corpus_identity, relative_document, vector_batches
+
+VECTORS_FILE = "vectors.jsonl"
+
+
+def _vector_header(signature: dict) -> dict:
+    return {"format": "float32-le", "signature": signature}
+
+
+def _check_dimension(vector, dimension: int) -> int:
+    if not len(vector) or (dimension and len(vector) != dimension) or not all(map(math.isfinite, vector)):
+        raise ValueError("Knowledge package contains an invalid embedding.")
+    return len(vector)
+
+
+def read_vectors(stage: Path, corpora: list[dict], signature: dict, cancel_event: Event | None) -> dict[str, dict]:
+    """Validate all records before any write to the target library. Never open a v2 archive as a database."""
+    path = stage / VECTORS_FILE
+    if not path.is_file() or (stage / "chroma_db").exists():
+        raise ValueError("Expected only portable vectors in a version 2 knowledge package.")
+    counts = {item["corpus_name"]: int(item["chunk_count"]) for item in corpora}
+    payloads: dict[str, dict] = {
+        name: {"ids": [], "documents": [], "metadatas": [], "embeddings": []} for name in counts
+    }
+    seen: set[str] = set()
+    dimension = 0
+    with path.open(encoding="utf-8") as stream:
+        if json.loads(stream.readline()) != _vector_header(signature):
+            raise ValueError("Package embedding metadata does not match its stored vector records.")
+        for line in stream:
+            raise_if_cancelled(cancel_event)
+            row = json.loads(line)
+            if not isinstance(row, dict) or set(row) != {"id", "document", "metadata", "embedding"}:
+                raise ValueError("Invalid portable vector record.")
+            key, metadata = row["id"], row["metadata"]
+            name = metadata.get("corpus_name") if isinstance(metadata, dict) else None
+            if (
+                not isinstance(key, str)
+                or not key
+                or key in seen
+                or not isinstance(name, str)
+                or name not in counts
+                or not isinstance(row["document"], str)
+                or not isinstance(row["embedding"], str)
+                or len(payloads[name]["ids"]) >= counts[name]
+            ):
+                raise ValueError("Invalid or duplicate portable vector record.")
+            seen.add(key)
+            data = b64decode(row["embedding"], validate=True)
+            if len(data) % 4:
+                raise ValueError("Invalid float32 embedding length.")
+            vector = struct.unpack(f"<{len(data) // 4}f", data)
+            dimension = _check_dimension(vector, dimension)
+            payload = payloads[name]
+            payload["ids"].append(key)
+            payload["documents"].append(row["document"])
+            payload["metadatas"].append(metadata)
+            payload["embeddings"].append(list(vector))
+    if len(seen) != sum(counts.values()):
+        raise ValueError("Incomplete portable vector records.")
+    return payloads
 
 
 def _rewrite_paths(result, name: str, root: Path | None) -> dict[str, tuple[str, str]]:
@@ -79,17 +141,12 @@ def stage_package(
     stage: Path,
     cancel_event: Event | None,
 ) -> list[dict]:
-    """Use a fresh collection. Copying or pruning the live DB would include unrelated SQLite records."""
-    target = ChromaRepository.open(
-        stage / "chroma_db",
-        CHROMA_COLLECTION_NAME,
-        COLLECTION_CONFIGURATION,
-        lambda: signature.copy(),
-        lambda _: None,
-    )
-    repo = ChromaRepository(target)
+    """Serialize logical records only. Native HNSW files can contain unrelated bytes even in a fresh DB."""
     selected = set()
-    try:
+    seen: set[str] = set()
+    dimension = 0
+    with (stage / VECTORS_FILE).open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(json.dumps(_vector_header(signature), ensure_ascii=False) + "\n")
         for item in corpora:
             raise_if_cancelled(cancel_event)
             name = item["corpus_name"]
@@ -114,11 +171,23 @@ def stage_package(
             persist_corpus_result(name, result, output_dir=stage / "processed")
             for batch in vector_batches(source_db, name, list(sources), cancel_event):
                 _align_vectors(batch, name, sources, texts)
-                repo.upsert(**batch)
-        if repo.count() != sum(int(c["chunk_count"]) for c in corpora):
+                for key, text, metadata, vector in zip(
+                    batch["ids"], batch["documents"], batch["metadatas"], batch["embeddings"], strict=True
+                ):
+                    if key in seen:
+                        raise ValueError("Duplicate exported vector ID.")
+                    seen.add(key)
+                    dimension = _check_dimension(vector, dimension)
+                    data = struct.pack(f"<{dimension}f", *vector)
+                    row = {
+                        "id": key,
+                        "document": text,
+                        "metadata": metadata,
+                        "embedding": b64encode(data).decode("ascii"),
+                    }
+                    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        if len(seen) != sum(int(c["chunk_count"]) for c in corpora):
             raise ValueError("Exported vector count does not match the selection.")
-    finally:
-        close_vector_db(target)
     aliases = load_aliases(processed)
     save_aliases({name: aliases.get(name, []) for name in sorted(selected)}, stage / "processed")
     return list_corpora(stage / "processed")
