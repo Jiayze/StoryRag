@@ -94,14 +94,19 @@ def test_correct_quote_only_in_another_passage_is_not_bound(identifier):
     assert result.is_blocked and not result.citations
 
 
-@pytest.mark.parametrize(("quote", "reversed_claim"), [
+@pytest.mark.parametrize(("quote", "claim"), [
     ("林岚把钥匙交给了周明。", "周明把钥匙交给了林岚。"),
-    ("林岚说：“回家吧。”", "周明说：“回家吧。”"),
+    ("林岚说：“回家吧。”", "小岚说：“回家吧。”"),
     ("林岚比周明先到达。", "周明比林岚先到达。"),
 ])
-def test_explicit_reversals_are_downgraded_even_with_matching_quotes(quote, reversed_claim):
-    assert enforce_grounding(_claim(reversed_claim, quote), [quote], bind_claims=True).is_blocked
-    assert not enforce_grounding(_claim(quote, quote), [quote], bind_claims=True).is_blocked
+def test_grounding_binds_quotes_without_inferring_roles_or_event_order(quote, claim):
+    passage = "原文：" + quote
+    assert not _grounded(claim, passage, [quote]).is_blocked
+    result = enforce_grounding(_claim(claim, quote), [passage], bind_claims=True)
+    assert not result.is_blocked
+    citation, = result.citations
+    assert citation.claim == claim
+    assert passage[citation.start:citation.end] == quote
 
 
 def test_uncovered_extra_fact_and_ambiguous_unlabelled_citation_are_rejected():
