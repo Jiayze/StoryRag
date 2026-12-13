@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import shutil
 import tempfile
+from functools import wraps
 from pathlib import Path
 
 from core import get_logger
@@ -31,10 +32,20 @@ from .service import (
     _update_vector_metadata_from_result,
     _volume_metadata,
 )
+from .transactions import library_lock
 
 logger = get_logger(__name__)
 
 
+def _serialized_volume_edit(func):
+    @wraps(func)
+    def run(*args, **kwargs):
+        with library_lock(PROCESSED_DIR):
+            return func(*args, **kwargs)
+    return run
+
+
+@_serialized_volume_edit
 def reorder_corpus_volumes(
     corpus_name: str,
     volume_ids: list[str],
@@ -64,6 +75,7 @@ def reorder_corpus_volumes(
     return ordered
 
 
+@_serialized_volume_edit
 def delete_corpus_volumes(
     corpus_name: str,
     volume_ids: list[str],

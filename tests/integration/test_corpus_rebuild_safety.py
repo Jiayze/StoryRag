@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,9 @@ class FakeVectorDB:
 
 
 def _patch_corpus_build(monkeypatch, tmp_path, events: list[object], *, add_error: Exception | None = None) -> None:
-    result = SimpleNamespace(chunks=[SimpleNamespace(chunk_id="new")])
+    result = SimpleNamespace(documents=[], chunks=[SimpleNamespace(chunk_id="new")])
+    # This small mock only exercises write order. Real rollback is covered with temporary Chroma.
+    monkeypatch.setattr(service, "corpus_transaction", lambda **kwargs: nullcontext())
     document = SimpleNamespace(id="new", metadata={"chunk_id": "new"})
     vector_db = FakeVectorDB(events)
 

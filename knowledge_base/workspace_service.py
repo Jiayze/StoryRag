@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from preprocessing.schema import profile_summary
 from preprocessing.storage import list_corpora, load_aliases, load_manifest, sanitize_corpus_name, save_aliases
 from retrieval import CHROMA_DB_DIR, PROCESSED_DIR, embedding_model, read_collection_info
 from storage.artifact_store import ArtifactStore
 
 from .service import DOC_DIR, ensure_doc_dir, get_all_txt_files, list_available_corpora
+from .transactions import library_lock
 
 
 def count_indexed_vectors() -> int:
@@ -15,14 +17,14 @@ def count_indexed_vectors() -> int:
 
 def safe_load_processed_manifest() -> dict[str, Any]:
     try:
-        return load_manifest()
+        return load_manifest(PROCESSED_DIR)
     except Exception:
         return {}
 
 
 def safe_list_processed_corpora() -> list[dict]:
     try:
-        return list_corpora()
+        return list_corpora(PROCESSED_DIR)
     except Exception:
         return []
 
@@ -48,9 +50,10 @@ def save_alias_entries(corpus_name: str, entries: list[dict]) -> list[dict]:
             continue
         seen.add(key)
         cleaned.append({"alias": alias, "canonical": canonical, "note": note})
-    payload = load_aliases(PROCESSED_DIR)
-    payload[corpus_name] = cleaned
-    save_aliases(payload, PROCESSED_DIR)
+    with library_lock(PROCESSED_DIR):
+        payload = load_aliases(PROCESSED_DIR)
+        payload[corpus_name] = cleaned
+        save_aliases(payload, PROCESSED_DIR)
     return cleaned
 
 
@@ -89,15 +92,30 @@ def _load_corpus_volumes(corpus_name: str, storage_name: str | None = None) -> l
     return ArtifactStore(PROCESSED_DIR).volume_catalog(safe_name)
 
 
+def _with_profiles(corpus: dict) -> dict:
+    """Read legacy document metadata without loading chunks or migrating the user's files."""
+    if corpus.get("preprocessing_profiles"):
+        return corpus
+    folder = sanitize_corpus_name(corpus.get("corpus_name", ""))
+    path = PROCESSED_DIR / "corpora" / folder
+    try:
+        version = str(ArtifactStore.read_json(path / "manifest.json").get("pipeline_version")
+                      or corpus.get("pipeline_version") or "unknown")
+        records = [doc.get("metadata", {}) for doc in ArtifactStore.iter_jsonl(path / "documents.jsonl")]
+        return {**corpus, **profile_summary(records, version)}
+    except (ValueError, OSError, TypeError, AttributeError):
+        return {**corpus, "pipeline_version": "unknown", "preprocessing_profiles": []}
+
+
 def load_workspace_snapshot() -> dict[str, Any]:
     manifest = safe_load_processed_manifest()
-    corpora = safe_list_processed_corpora()
-    indexed_files = get_all_txt_files(DOC_DIR)
+    corpora = [_with_profiles(item) for item in manifest.get("corpora", []) if isinstance(item, dict)]
     vector_chunk_count = count_indexed_vectors()
     return {
         "manifest": manifest,
         "corpora": corpora,
-        "indexed_file_count": len(indexed_files),
+        "indexed_file_count": sum(int(item.get("document_count") or 0) for item in corpora),
+        "source_file_count": len(get_all_txt_files(DOC_DIR)),
         "vector_chunk_count": vector_chunk_count,
         "doc_dir": str(ensure_doc_dir(DOC_DIR)),
         "scope_catalog": _build_search_scope_catalog(corpora),
@@ -123,8 +141,7 @@ def built_embedding_model() -> str:
 def embedding_model_change_notice(new_model: str) -> str:
     """保存设置后判断是否需要提醒重建向量库;需要时返回文案,否则返回空串。
 
-    只在"库里已经有向量、且记录的模型与新配置不同"时提醒 —— 此时查询向量由新
-    模型计算、和库里的旧向量比对,同维度会静默失真,不同维度会直接报错。
+    只有库里已有向量，且建库模型与新配置不同才提醒。查询优先使用集合记录的模型。
 
     ``new_model`` 为空(用户清空了模型输入框)时按**实际生效的模型**判断:
     空值会回退到默认模型,而"回退成默认模型"同样可能和库里的模型不一致,
@@ -141,9 +158,6 @@ def embedding_model_change_notice(new_model: str) -> str:
     return (
         f"向量库当前是用「{info.embedding_model}」建立的(共 {info.vector_count} 条向量),"
         f"而新配置是「{new_model}」。\n\n"
-        "已有的向量不会自动重算:\n"
-        "  · 提问时会用新模型计算查询向量,却和旧模型的向量比相似度,结果可能严重失真;\n"
-        "  · 两个模型维度不同时,提问会直接报维度错误;\n"
-        "  · 导出的建库包会按旧模型标注,导入到别处时校验依据也会跟着错。\n\n"
-        "请点击「强制重建」重新建库,让向量与新模型一致。"
+        "已有向量不会自动重算。查询会优先使用库内记录的模型，单本「强制重建」也会沿用原集合。"
+        "如需切换模型，请先备份，再在独立的向量库和预处理目录中完整建库并验证。"
     )

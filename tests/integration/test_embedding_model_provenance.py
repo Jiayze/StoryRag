@@ -152,7 +152,6 @@ def test_notice_is_silent_when_model_matches_or_index_empty(built_db, tmp_path, 
 
 def test_export_manifest_stamps_the_built_model_not_the_label(built_db, tmp_path, monkeypatch) -> None:
     _save_new_embedding_model(tmp_path, monkeypatch, NEW_LABEL)
-    monkeypatch.setattr(package_service, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
     monkeypatch.setattr(
         package_service,
         "_selected_corpora_for_package",
@@ -165,9 +164,7 @@ def test_export_manifest_stamps_the_built_model_not_the_label(built_db, tmp_path
     monkeypatch.setattr(
         package_service, "_validate_vector_counts", lambda _db, _corpora, **_kwargs: {"测试库": 2}
     )
-    monkeypatch.setattr(package_service, "_write_selected_docs_to_zip", lambda _archive, _corpora: None)
-    monkeypatch.setattr(package_service, "_write_selected_processed_to_zip", lambda _archive, _corpora: None)
-    monkeypatch.setattr(package_service, "_write_directory_to_zip", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(package_service, "stage_package", lambda _db, corpora, *_: corpora)
     monkeypatch.setattr(package_service, "PROCESSED_DIR", tmp_path / "processed")
 
     target = tmp_path / "package.zip"

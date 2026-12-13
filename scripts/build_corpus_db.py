@@ -1,34 +1,12 @@
 """按 corpus 粒度安全建库 + 建库前连通性探针（**绝不重建整库**）。
 
-为什么单独写一个脚本
---------------------
-``build_vector_db_from_files(..., incremental=False)`` 会调到 ``rebuild_vector_db``，
-那是**清空整个 collection 再重写**——项目里已经有 5 部语料共 8000+ 块，
-一不小心就会连锅端。corpus 级的正确入口是 ``build_corpus_vector_db``：
-它只在该 ``corpus_name`` 作用域内做 upsert + 清理 stale ids，对别的语料零影响。
-
-本脚本做的三件事
-----------------
-1. **环境装填**：先读根 ``.env``，再用 ``eval/.env.local`` 覆盖（评测/建库专用凭据优先）。
-   覆盖走的是**硬写** ``os.environ``，因为 ``env_loader`` 用的是 ``setdefault``，
-   已经存在的键它不会改——要让 agentrouter 生效必须显式覆盖。
-2. **探针（--probe）**：只发 1 次 LLM 富化请求，验证「base_url / key / model /
-   json_object 模式 / 请求头」这条链路是通的，**完全不碰向量库**。
-   先探针再全量，可以避免跑到一半才发现 401/404。
-3. **建库**：``build_corpus_vector_db``，建完打印块数、LLM 富化覆盖率、耗时。
-
-断点续跑的安全网
-----------------
-LLM 富化结果按 ``sha1(model + payload)`` 缓存在 ``cache/preprocessing_llm``，
-且 **cache key 含模型名**——换模型（opencode → agentrouter）会落在不同命名空间，
-不会复用旧结果、也不会污染旧结果。中途失败重跑只补没跑过的部分。
-
-另外 ``build_corpus_vector_db`` 是「**先全部预处理、最后一次性写库**」，
-中途异常时向量库保持原样，不会留下半截状态。
+普通建库请使用 build_db.py。本脚本供单库评测使用，支持单独选择 provider、限量增量更新和连通性探针。
+--probe 会向配置服务发送测试文本和所选语料的片段。--env-local 会以 eval/.env.local 覆盖根配置。
+默认对选中的书完整建库，--limit 仅增量处理所选文件。写入中断后可用 build_db.py --recover 恢复。
 
 用法::
 
-    # 1) 探针：1 次请求，验证 agentrouter 通路
+    # 1) 探针：验证向量编码和富化通路
     python scripts/build_corpus_db.py --corpus CLongEval-LStQA --probe --env-local
 
     # 2) 全量建库
@@ -129,44 +107,41 @@ def load_env(*, provider: str) -> dict[str, str]:
 
 
 def _mask(secret: str) -> str:
-    secret = (secret or "").strip()
-    if not secret:
-        return "<空>"
-    if len(secret) <= 10:
-        return f"<已设置,{len(secret)} 字符>"
-    return f"{secret[:6]}…{secret[-4:]}（{len(secret)} 字符）"
+    return "<已设置>" if (secret or "").strip() else "<未设置>"
+
+
+def _host(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        return (parsed.hostname or "") if parsed.scheme in {"http", "https"} else ""
+    except ValueError:
+        return ""
 
 
 def print_diagnostics(*, expect_host: str | None) -> bool:
     """打印当前生效的 provider 配置；返回是否通过 host 校验。"""
     api_base = (os.getenv("DEEPSEEK_API_BASE") or "").strip()
-    host = (urlsplit(api_base).hostname or "").lower()
+    host = _host(api_base)
     model = (os.getenv("DEEPSEEK_MODEL") or "").strip()
     preprocess_model = (os.getenv("RAG_PREPROCESS_DEEPSEEK_MODEL") or "").strip()
 
     print("=" * 72)
     print("本次建库生效的配置")
     print("=" * 72)
-    print(f"  DEEPSEEK_API_BASE      : {api_base or '<未设置,会回退 api.deepseek.com>'}")
-    print(f"  host                   : {host or '<无>'}")
+    print(f"  DEEPSEEK_API_BASE host : {host or '<未设置或地址无效>'}")
     print(f"  DEEPSEEK_MODEL         : {model or '<未设置,回退 deepseek-v4-pro>'}")
     print(f"  富化实际用的模型        : {preprocess_model or model or 'deepseek-v4-pro'}")
     print(f"  DEEPSEEK_API_KEY       : {_mask(os.getenv('DEEPSEEK_API_KEY') or '')}")
-    print(f"  SILICONFLOW_API_BASE   : {(os.getenv('SILICONFLOW_API_BASE') or '').strip() or '<未设置>'}")
+    print(f"  SILICONFLOW_API_BASE   : {_host(os.getenv('SILICONFLOW_API_BASE') or '') or '<未设置或地址无效>'}")
     print(f"  SILICONFLOW_API_KEY    : {_mask(os.getenv('SILICONFLOW_API_KEY') or '')}")
-    print(f"  RAG_EXTRA_HEADERS_JSON : {(os.getenv('RAG_EXTRA_HEADERS_JSON') or '<未设置>').strip()}")
+    print(f"  RAG_EXTRA_HEADERS_JSON : {_mask(os.getenv('RAG_EXTRA_HEADERS_JSON') or '')}")
     print(f"  chunk / overlap        : {os.getenv('RAG_PREPROCESS_CHUNK_SIZE') or '800'}"
           f" / {os.getenv('RAG_PREPROCESS_CHUNK_OVERLAP') or '120'}")
     print(f"  富化并发                : {os.getenv('RAG_PREPROCESS_CONCURRENCY') or '32'}")
     print(f"  RAG_PREPROCESS_USE_DEEPSEEK : {os.getenv('RAG_PREPROCESS_USE_DEEPSEEK', 'true')}")
     print(f"  RAG_PREPROCESS_ALLOW_FALLBACK : {os.getenv('RAG_PREPROCESS_ALLOW_FALLBACK', 'false')}")
     print()
-    print("  费用提示（凭 SiliconFlow 账单核对过）：")
-    print("    BAAI/bge-m3（embedding）、Qwen/Qwen2.5-7B-Instruct、Qwen/Qwen3-8B = 免费（¥0.0000）")
-    print("    deepseek-ai/DeepSeek-V3 = 收费（实测一次调用 ¥0.0013）")
-    print("    注意：SiliconFlow 是**先校验余额是否为正再查模型计费**——")
-    print("         余额为负时连免费模型也会 402。")
-    print()
+    print("  探针和建库可能产生费用。请以当前模型服务商的账单和计价为准。")
 
     if expect_host and expect_host != "none":
         ok = host == expect_host or host.endswith(f".{expect_host}")
@@ -199,7 +174,7 @@ def check_embedding() -> bool:
     base = embedding_api_base()
     model = embedding_model()
     key = embedding_api_key()
-    print(f"[embedding 探针] {base}  model={model}  key={_mask(key)}")
+    print(f"[embedding 探针] {_host(base)}  model={model}  key={_mask(key)}")
     if not key:
         print("  ❌ SILICONFLOW_API_KEY 为空")
         return False
@@ -208,7 +183,7 @@ def check_embedding() -> bool:
     try:
         response = client.embeddings.create(model=model, input=["金斗坪村开渠工程动工那天。"])
     except Exception as exc:  # noqa: BLE001
-        print(f"  ❌ {time.monotonic() - started:.1f}s  {type(exc).__name__}: {str(exc)[:250]}")
+        print(f"  ❌ {time.monotonic() - started:.1f}s  {type(exc).__name__}")
         return False
     vector = response.data[0].embedding
     print(f"  ✅ {time.monotonic() - started:.1f}s  维度={len(vector)}  usage={getattr(response, 'usage', None)}")
@@ -244,7 +219,7 @@ def run_probe(corpus: str, sample_index: int) -> int:
     enricher = build_enricher(enabled=True)
     assert enricher is not None
     print(f"[探针] 语料 {corpus}，样本 {target.name}（共 {len(files)} 个文件）")
-    print(f"[探针] base_url={deepseek_api_base()} model={enricher.model}"
+    print(f"[探针] host={_host(deepseek_api_base())} model={enricher.model}"
           f"（DEEPSEEK_MODEL={deepseek_model()}）")
     print(f"[探针] 送入 {len(sample)} 字符…")
 
@@ -258,7 +233,7 @@ def run_probe(corpus: str, sample_index: int) -> int:
         )
     except Exception as exc:  # noqa: BLE001 — 探针的职责就是把错误原样摊给用户看
         elapsed = time.monotonic() - started
-        print(f"\n❌ 探针失败（{elapsed:.1f}s）：{type(exc).__name__}: {exc}")
+        print(f"\n❌ 探针失败（{elapsed:.1f}s）：{type(exc).__name__}")
         print("   排查顺序：key 是否有效 → base_url 是否可达 → 模型 id 是否存在"
               " → 是否支持 response_format=json_object。")
         return 1
@@ -340,7 +315,7 @@ def run_concurrency_probe(corpus: str, *, concurrency: int, requests: int) -> in
                 fallback_metadata={},
             )
         except Exception as exc:  # noqa: BLE001
-            return time.monotonic() - started, f"{type(exc).__name__}: {exc}", False
+            return time.monotonic() - started, f"{type(exc).__name__}", False
         ok = bool(result.used_llm)
         return time.monotonic() - started, name, ok
 
@@ -411,7 +386,7 @@ def run_build(
     auto_retry: int,
     use_llm_enrichment: bool = True,
 ) -> int:
-    from knowledge_base.service import build_corpus_vector_db, get_corpus_txt_files
+    from knowledge_base.service import build_corpus_vector_db, get_corpus_txt_files, update_corpus_vector_db_incremental
     from retrieval import close_vector_db
 
     files = get_corpus_txt_files(corpus)
@@ -425,9 +400,7 @@ def run_build(
     total_chars = _corpus_total_chars(files)
     print(f"[建库] corpus={corpus}  文件 {len(files)}/{all_count}  正文 {total_chars:,} 字符")
     if limit and limit < all_count:
-        print(f"       ⚠️ --limit {limit}：本次只建前 {limit} 个文件，"
-              f"并把该 corpus 的 processed 状态写成这 {limit} 个文件的结果。")
-        print("          之后务必再跑一次不带 --limit 的完整建库。")
+        print(f"       --limit {limit}：仅增量更新前 {limit} 个文件，保留其他已入库文件。")
     print()
 
     last_bucket = -1
@@ -448,7 +421,8 @@ def run_build(
             print(f"\n[重试 {attempt}/{attempts}] 上一轮已完成的块走缓存，只补缺的部分…\n")
         started = time.monotonic()
         try:
-            vector_db, documents = build_corpus_vector_db(
+            build = update_corpus_vector_db_incremental if limit else build_corpus_vector_db
+            vector_db, documents, *_ = build(
                 corpus,
                 file_paths=files,
                 use_llm_enrichment=use_llm_enrichment,
@@ -457,8 +431,8 @@ def run_build(
         except Exception as exc:  # noqa: BLE001
             elapsed = time.monotonic() - started
             print(f"\n❌ 第 {attempt} 轮建库失败（{elapsed / 60:.1f} 分钟）："
-                  f"{type(exc).__name__}: {exc}")
-            print("   向量库未被改动（预处理阶段就失败了）。富化缓存已落盘。")
+                  f"{type(exc).__name__}")
+            print("   如有中断的写入记录，请先运行 python build_db.py --recover。已完成的富化请求可以复用缓存。")
             if attempt < attempts:
                 continue
             print("   重试次数已用尽。建议：降低 --concurrency 后重跑，"
@@ -522,6 +496,8 @@ def main() -> int:
                              "用于「无预处理」消融对照：此时不需要任何 chat 凭据，"
                              "也不再受 TPM 限流影响。")
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit 必须大于零")
 
     provider = "agentrouter" if (args.env_local and args.provider == "env") else args.provider
     expect_host = args.expect_host
@@ -553,13 +529,17 @@ def main() -> int:
         )
     if args.probe:
         return run_probe(args.corpus, args.probe_index)
-    return run_build(
-        args.corpus,
-        limit=args.limit,
-        progress_step=args.progress_step,
-        auto_retry=args.auto_retry,
-        use_llm_enrichment=not args.no_enrichment,
-    )
+    from core.config import CHROMA_DB_DIR, PROCESSED_DIR
+    from knowledge_base.transactions import application_lock
+
+    with application_lock(PROCESSED_DIR, CHROMA_DB_DIR):
+        return run_build(
+            args.corpus,
+            limit=args.limit,
+            progress_step=args.progress_step,
+            auto_retry=args.auto_retry,
+            use_llm_enrichment=not args.no_enrichment,
+        )
 
 
 if __name__ == "__main__":

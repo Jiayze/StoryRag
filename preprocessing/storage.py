@@ -60,6 +60,10 @@ def load_corpus_result(corpus_name: str, output_dir: Path = PROCESSED_DIR) -> Pr
         return None
     manifest = load_manifest(output_dir, corpus_name)
     documents = [SourceDocumentArtifact(**row) for row in ArtifactStore.iter_jsonl(corpus_dir / "documents.jsonl")]
+    # Older exports only record the version at corpus level. Keep its provenance
+    # even when these documents are later merged with a newly processed volume.
+    for doc in documents:
+        doc.metadata.setdefault("pipeline_version", str(manifest.get("pipeline_version") or "unknown"))
     return PreprocessingResult(
         pipeline_version=str(manifest.get("pipeline_version", "unknown")),
         generated_at=str(manifest.get("generated_at", "")),
@@ -125,7 +129,7 @@ def _write_global_index(output_dir: Path) -> None:
     total_chapters = 0
     total_chunks = 0
     total_relations = 0
-    pipeline_version = "unknown"
+    versions: set[str] = set()
     generated_at = ""
 
     if corpora_root.exists():
@@ -137,6 +141,8 @@ def _write_global_index(output_dir: Path) -> None:
             corpus_record = {
                 "corpus_name": _read_corpus_name(payload, corpus_dir.name),
                 "storage_name": corpus_dir.name,
+                "pipeline_version": str(payload.get("pipeline_version") or "unknown"),
+                "preprocessing_profiles": payload.get("preprocessing_profiles", []),
                 "document_count": int(payload.get("document_count", 0) or 0),
                 "chapter_count": int(payload.get("chapter_count", 0) or 0),
                 "chunk_count": int(payload.get("chunk_count", 0) or 0),
@@ -149,11 +155,11 @@ def _write_global_index(output_dir: Path) -> None:
             total_chapters += corpus_record["chapter_count"]
             total_chunks += corpus_record["chunk_count"]
             total_relations += corpus_record["relation_count"]
-            pipeline_version = payload.get("pipeline_version", pipeline_version)
+            versions.add(corpus_record["pipeline_version"])
             generated_at = max(generated_at, str(payload.get("generated_at", "")))
 
     global_manifest = {
-        "pipeline_version": pipeline_version,
+        "pipeline_version": "mixed" if len(versions) > 1 else next(iter(versions), "unknown"),
         "generated_at": generated_at,
         "document_count": total_documents,
         "chapter_count": total_chapters,
