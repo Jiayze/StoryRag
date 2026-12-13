@@ -45,7 +45,7 @@ jobs:
         run: python -m pyright && python -m pyright run_web.py web_api
 
       - name: Compile
-        run: python -m compileall -q app.py app_services.py build_db.py build_desktop_exe.py core desktop_app knowledge_base llm preprocessing qa retrieval storage run_desktop.py run_web.py web_api
+        run: python -m compileall -q app_services.py build_db.py core env_loader.py knowledge_base llm preprocessing providers qa retrieval storage run_web.py web_api
 
       - name: Offline tests
         run: python -m pytest tests/unit tests/integration tests/eval_runners

@@ -24,7 +24,6 @@ dist/
 build/
 *.egg-info/
 *.spec
-desktop_app/__pycache__/
 
 # 本地试验库、处理产物和评测输入输出；仅版本化代码、说明和汇总报告。
 chroma_db_*/

@@ -610,7 +610,7 @@ function App() {
                 </form>
                 <div className="hint">
                   {!settings.chat_ready || !settings.embedding_ready
-                    ? '请先在桌面设置中配置模型密钥'
+                    ? '请先在本机 .env 中配置模型密钥并重启服务'
                     : '回答由模型生成，请核对原文'}
                   <span>Shift + Enter 换行</span>
                 </div>

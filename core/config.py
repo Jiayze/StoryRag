@@ -158,12 +158,12 @@ DEEPSEEK_ROLE_INDEX_CHAR_LIMIT = env_int("RAG_PREPROCESS_ROLE_INDEX_LLM_CHAR_LIM
 
 
 def preprocess_fallback_enabled() -> bool:
-    """Read dynamically so a saved desktop setting affects the next build."""
+    """Read dynamically so a saved setting affects the next build."""
     return env_bool("RAG_PREPROCESS_ALLOW_FALLBACK", "false")
 
 
 def query_enrichment_enabled() -> bool:
-    """Read dynamically so a saved desktop setting affects the next question."""
+    """Read dynamically so a saved setting affects the next question."""
     return env_bool("RAG_QUERY_PREPROCESS_USE_DEEPSEEK", "true")
 
 

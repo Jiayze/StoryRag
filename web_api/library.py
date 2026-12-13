@@ -1,4 +1,4 @@
-"""Small, explicit projections of the desktop data model. Never return runtime settings or raw metadata."""
+"""Small, explicit projections of the library data model. Never return runtime settings or raw metadata."""
 
 from __future__ import annotations
 

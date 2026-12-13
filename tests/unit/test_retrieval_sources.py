@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 from langchain_core.documents import Document
 
-from desktop_app.window import _evidence_source_label
 from qa.context import build_followup_context_options
 from retrieval import ranking
 from retrieval.models import QueryPlan
@@ -249,18 +248,3 @@ def test_merged_evidence_preserves_retrieval_sources() -> None:
 
     assert len(options) == 1
     assert options[0]["retrieval_sources"] == ["dense", "keyword", "volume"]
-
-
-def test_evidence_label_renders_merged_source_tags() -> None:
-    label = _evidence_source_label(
-        {
-            "source": "book.txt",
-            "chapter": "第一章",
-            "chunk_index": "1",
-            "score": 0.9,
-            "context_role_label": "Primary Evidence",
-            "retrieval_sources": ["dense", "keyword", "volume"],
-        }
-    )
-
-    assert "召回方式：向量 + 关键词 + 分卷" in label

@@ -1,11 +1,10 @@
 [project]
 name = "story-rag"
 version = "0.1.0"
-description = "Local desktop and browser reader for Chinese fiction with evidence-grounded answers."
+description = "Local browser reader for Chinese fiction with evidence-grounded answers."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    "PySide6==6.11.1",
     "openai==2.31.0",
     "httpx>=0.28,<1",
     "filelock>=3.16,<4",
@@ -77,19 +76,15 @@ pythonVersion = "3.11"
 
 [tool.setuptools]
 py-modules = [
-    "app",
     "app_services",
     "build_db",
-    "build_desktop_exe",
     "env_loader",
-    "run_desktop",
     "run_web",
 ]
 
 [tool.setuptools.packages.find]
 include = [
     "core",
-    "desktop_app",
     "knowledge_base",
     "llm",
     "preprocessing",
@@ -101,5 +96,4 @@ include = [
 ]
 
 [tool.setuptools.package-data]
-desktop_app = ["assets/*.svg"]
 web_api = ["static/*", "static/assets/*"]

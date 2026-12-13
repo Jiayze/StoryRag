@@ -160,7 +160,9 @@ export function Manage({
     invalidate()
     if (items.reduce((n, f) => n + f.size, 0) >= 128 * 1024 * 1024) {
       setFiles([])
-      setError('请将一次上传控制在 128 MB 内。更大的建库包可通过桌面端导入。')
+      setError(
+        '请将单次上传控制在 128 MiB 以内。大文件请退出服务后用 build_db.py 导入，ZIP 加 --import-zip。',
+      )
       return
     }
     setFiles(items)
@@ -196,7 +198,8 @@ export function Manage({
           {!!catalog.unavailable.length && (
             <div className="notice" role="alert">
               <b>以下书籍的索引不完整，暂时无法检索</b>
-              {catalog.unavailable.join('、')}。请先核对原文和备份，再通过桌面端重建对应书籍。
+              {catalog.unavailable.join('、')}。请先核对原文和备份，再退出服务并运行 python build_db.py
+              --corpus "书名" --rebuild。
             </div>
           )}
           <div className="book-list">
@@ -431,7 +434,7 @@ export function Manage({
       {panel === 'settings' && (
         <>
           <div className="intro">
-            <Settings2 size={16} /> 密钥和服务地址由桌面设置管理。此处保存的选项会写入本机配置。
+            <Settings2 size={16} /> 请在本机 .env 中配置密钥和服务地址，修改后重启服务。
           </div>
           <div className="two-fields">
             <label>

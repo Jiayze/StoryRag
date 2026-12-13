@@ -29,7 +29,6 @@ def pytest_configure(config):
     for key in list(os.environ):
         if key.startswith(("RAG_", "STORYRAG_", "DEEPSEEK_", "SILICONFLOW_")):
             patch.delenv(key)
-    patch.setenv("QT_QPA_PLATFORM", "offscreen")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -75,35 +74,3 @@ def forbid_touching_the_real_vector_db(monkeypatch):
         return original(path=path, **kwargs)
 
     monkeypatch.setattr(chromadb, "PersistentClient", guarded)
-
-
-@pytest.fixture(autouse=True)
-def block_modal_dialogs(monkeypatch):
-    """把 ``QMessageBox`` 的模态弹窗换成记录器:任何测试都不允许卡在弹窗上。
-
-    Qt 的 ``QMessageBox.information/warning`` 是**阻塞式**静态调用(内部 exec() 等人点)。
-    无头环境里没人能点,于是测试会一直挂到超时 —— 表现为"任务卡住"而不是"测试失败",
-    极难定位(本仓库确实踩过一次:JSON 校验被绕过后,流程落到成功分支的弹窗,变异测试直接挂死)。
-
-    需要断言弹窗内容的测试自己再 monkeypatch 一次即可(测试内的覆盖本 fixture)。
-    ``question`` 统一返回 No:无人值守时破坏性确认按"取消"处理。
-    """
-    try:
-        from PySide6.QtWidgets import QMessageBox
-    except Exception:  # pragma: no cover - 无 PySide6 的环境照常跑非 UI 测试
-        yield []
-        return
-
-    calls: list[tuple[str, tuple]] = []
-
-    def _recorder(name):
-        def _record(*args, **_kwargs):
-            calls.append((name, args))
-            return QMessageBox.StandardButton.No
-
-        return staticmethod(_record)
-
-    for _name in ("information", "warning", "critical", "question"):
-        monkeypatch.setattr(QMessageBox, _name, _recorder(_name), raising=False)
-
-    yield calls

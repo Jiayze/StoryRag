@@ -306,12 +306,3 @@ def test_delete_keeps_disk_backup_when_rollback_fails(persisted_result, monkeypa
     [backup] = (processed / ".volume_transactions").iterdir()
     assert (backup / "processed").is_dir()
     assert (backup / "docs" / "卷甲.txt").is_file()
-
-
-def test_delete_confirmation_requires_exact_text() -> None:
-    from desktop_app.dialogs import build_delete_confirmation_text
-
-    expected = "我确认删除'卷甲'、'卷乙'且删除后无法恢复"
-    assert build_delete_confirmation_text(["卷甲", "卷乙"]) == expected
-    assert build_delete_confirmation_text(["卷甲"]) == "我确认删除'卷甲'且删除后无法恢复"
-    assert expected != "我确认删除'卷甲'、'卷乙'且删除后无法恢复x"

@@ -750,3 +750,72 @@ def test_txt_collision_with_unindexed_file_can_only_index_preserved_content(libr
     assert "青铜钟" in path.read_text(encoding="utf-8")
     lib.add(path)
     assert load_corpus_result("甲书", lib.processed).documents[0].doc_name == "A.txt"
+
+
+def test_cli_volume_order_and_exact_delete_confirmation(library, monkeypatch, capsys):
+    from knowledge_base import volume_service
+
+    lib = library
+    add_books(lib)
+    monkeypatch.setattr(service, "CHROMA_DB_DIR", str(lib.chroma))
+    monkeypatch.setattr(volume_service, "DOC_DIR", lib.docs)
+    monkeypatch.setattr(volume_service, "PROCESSED_DIR", lib.processed)
+    monkeypatch.setattr(volume_service, "_load_or_create_vector_db", lambda _: vectorstore.load_vector_db(str(lib.chroma)))
+    args = ["--corpus", "甲书"]
+    service.main([*args, "--list-volumes"])
+    first, second = [v["volume_id"] for v in load_corpus_result("甲书", lib.processed).volumes]
+    assert f"1\t{first}\t甲书/A.txt" in capsys.readouterr().out
+    service.main([*args, "--reorder", second, first])
+    assert [v["volume_id"] for v in load_corpus_result("甲书", lib.processed).volumes] == [second, first]
+    before = lib.snapshot()
+    expected = "我确认删除原文和索引'甲书/A.txt'且操作无法撤销"
+    monkeypatch.setattr("builtins.input", lambda _: expected + "x")
+    service.main([*args, "--delete-volumes", first])
+    assert lib.snapshot() == before
+    monkeypatch.setattr("builtins.input", lambda _: expected)
+    service.main([*args, "--delete-volumes", first])
+    assert not (lib.docs / "甲书" / "A.txt").exists()
+    assert (lib.docs / "乙书" / "A.txt").is_file()
+    assert [v["volume_id"] for v in load_corpus_result("甲书", lib.processed).volumes] == [second]
+
+
+def test_cli_rebuild_rechecks_missing_files_before_removing(library, monkeypatch):
+    lib = library
+    add_books(lib)
+    monkeypatch.setattr(service, "CHROMA_DB_DIR", str(lib.chroma))
+    missing = lib.docs / "甲书" / "A.txt"
+    missing.unlink()
+    args = ["--corpus", "甲书", "--rebuild", "--confirm-removals"]
+    expected = "我确认移除缺卷索引'甲书/A.txt'且操作无法撤销"
+
+    def restore_while_prompted(prompt):
+        assert expected in prompt
+        missing.write_text("旧木船", encoding="utf-8")
+        return expected
+
+    monkeypatch.setattr("builtins.input", restore_while_prompted)
+    with pytest.raises(ValueError, match="重新确认"):
+        service.main(args)
+    assert len(load_corpus_result("甲书", lib.processed).documents) == 2
+    missing.unlink()
+    monkeypatch.setattr("builtins.input", lambda _: expected)
+    service.main(args)
+    assert [d.doc_name for d in load_corpus_result("甲书", lib.processed).documents] == ["B.txt"]
+
+
+def test_cli_import_zip_requires_confirmation_for_conflicts(library, monkeypatch):
+    lib = library
+    add_books(lib)
+    configure_package_workspace(lib, monkeypatch)
+    monkeypatch.setattr(service, "CHROMA_DB_DIR", str(lib.chroma))
+    archive = lib.root / "book.zip"
+    packages.export_knowledge_package(archive, ["甲书"])
+    lib.add(lib.file("A", "新地图"))
+    before = lib.snapshot()
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    service.main(["--import-zip", str(archive)])
+    assert lib.snapshot() == before
+    monkeypatch.setattr("builtins.input", lambda _: "我确认整书替换'甲书'且操作无法撤销")
+    service.main(["--import-zip", str(archive)])
+    assert "青铜钟" in (lib.docs / "甲书" / "A.txt").read_text(encoding="utf-8")
+    assert "秘信" in (lib.docs / "乙书" / "A.txt").read_text(encoding="utf-8")

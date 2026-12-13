@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from .schemas import Citation, EvidenceClaim, ServiceResponse
 
 UNVERIFIED_QUOTE = "模型提供的证据片段无法在检索上下文中直接校验。"
-UNVERIFIED_CLAIM = "回答结论与指定的证据编号、原句或人物关系无法对应。"
+UNVERIFIED_CLAIM = "回答结论与指定的证据编号或原句无法对应。"
 
 FALSE_SIGNAL_PATTERNS = (
     "根据全书",
@@ -96,14 +96,13 @@ def enforce_grounding(
             "模型识别出前提有误，但没有给出基于证据的纠正说明。",
         )
 
-    if validated_data.answer_mode != "insufficient":
-        if any(_contradicts(quote, validated_data.answer) for quote in quotes):
+    if validated_data.answer_mode != "insufficient" and (
+        validated_data.evidence_claims or (bind_claims and not allow_open_ended)
+    ):
+        citations = _bind_claims(validated_data, evidence_texts)
+        if not citations:
             return mark_low_confidence(validated_data, UNVERIFIED_CLAIM)
-        if validated_data.evidence_claims or bind_claims and not allow_open_ended:
-            citations = _bind_claims(validated_data, evidence_texts)
-            if not citations:
-                return mark_low_confidence(validated_data, UNVERIFIED_CLAIM)
-            validated_data.citations.extend(citations)
+        validated_data.citations.extend(citations)
     return validated_data
 
 
@@ -142,37 +141,13 @@ def _bind_claims(response: ServiceResponse, passages: Sequence[str]) -> list[Cit
         claim = normalize_text(item.claim)
         pos = answer.find(claim)
         span = quote_span(item.quote, passages[index - 1])
-        if not span or not claim or pos < 0 or _contradicts(item.quote, item.claim):
+        if not span or not claim or pos < 0:
             return []
         covered[pos : pos + len(claim)] = [True] * len(claim)
         citations.append(Citation(claim=item.claim, evidence_id=f"E{index}", quote=item.quote, start=span[0], end=span[1]))
     if any(char.isalnum() and not covered[i] for i, char in enumerate(answer)):
         return []
     return citations
-
-
-def _contradicts(quote: str, answer: str) -> bool:
-    """Recognize a few explicit reversals. This is not a general entailment check."""
-    text = normalize_text(quote)
-    if text.startswith('"') and text.endswith('"'):
-        text = text[1:-1]
-    claim = normalize_text(answer)
-    name = r"[\u3400-\u9fff]{2,4}"
-    for pattern in (
-        rf"({name})(把[^,。!?:;]{{1,16}}?(?:交给|递给|送给|借给|还给)了?)({name})",
-        rf"({name})(比)({name})((?:更早|更晚|先|晚|早)[^,。!?:;]{{1,12}})",
-    ):
-        match = re.fullmatch(pattern + r"[。.!?]?", text)
-        if match and match[1] != match[3]:
-            reversed_text = match[3] + match[2] + match[1] + (match[4] if match.lastindex == 4 else "")
-            if re.fullmatch(re.escape(reversed_text) + r"[。.!?]?", claim):
-                return True
-    spoken = re.fullmatch(rf'({name})(?:说|回答|喊道):?"([^"]+)"[。.!?]?', text)
-    if spoken:
-        speaker = re.match(rf'^({name})(?:说|回答|喊道):?"([^"]+)"', claim)
-        if speaker and speaker[2] == spoken[2] and speaker[1] != spoken[1]:
-            return True
-    return False
 
 
 def mark_low_confidence(validated_data: ServiceResponse, reason: str) -> ServiceResponse:
