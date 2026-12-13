@@ -1,7 +1,7 @@
 [project]
 name = "story-rag"
 version = "0.1.0"
-description = "Local Chinese fiction RAG desktop app with evidence-grounded answers."
+description = "Local desktop and browser reader for Chinese fiction with evidence-grounded answers."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -17,7 +17,15 @@ dependencies = [
     "chromadb==1.5.7",
 ]
 
+[project.scripts]
+storyrag-web = "run_web:main"
+
 [project.optional-dependencies]
+web = [
+    "fastapi==0.141.1",
+    "uvicorn>=0.30,<1",
+    "python-multipart>=0.0.30,<1",
+]
 late-chunking = [
     "torch>=2.6",
     "transformers>=4.51,<6",
@@ -75,6 +83,7 @@ py-modules = [
     "build_desktop_exe",
     "env_loader",
     "run_desktop",
+    "run_web",
 ]
 
 [tool.setuptools.packages.find]
@@ -88,7 +97,9 @@ include = [
     "qa",
     "retrieval",
     "storage",
+    "web_api",
 ]
 
 [tool.setuptools.package-data]
 desktop_app = ["assets/*.svg"]
+web_api = ["static/*", "static/assets/*"]

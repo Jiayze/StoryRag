@@ -564,6 +564,47 @@ def test_cosine_vectors_roundtrip_with_float32_precision_and_unchanged_rank(libr
         close_vector_db(db)
 
 
+def test_browser_catalog_rejects_same_count_wrong_ids_and_supports_old_chapters(library, monkeypatch):
+    pytest.importorskip("fastapi")
+    from knowledge_base import workspace_service
+    from retrieval.reading import in_scope, limit_filter
+    from web_api import library as catalog
+    from web_api.contracts import Scope
+
+    lib = library
+    add_books(lib)
+    for module in (workspace_service, catalog):
+        monkeypatch.setattr(module, "CHROMA_DB_DIR", str(lib.chroma))
+        monkeypatch.setattr(module, "PROCESSED_DIR", lib.processed)
+    monkeypatch.setattr(workspace_service, "DOC_DIR", lib.docs)
+    hidden = lib.docs / "未入库.txt"
+    hidden.write_text("个人笔记", encoding="utf-8")
+    snapshot = catalog.load_library()
+    assert snapshot["indexed"] == 3 and snapshot["discovered"] == 4
+    assert snapshot["unavailable"] == []
+    assert len(catalog.require_book(snapshot, "甲书")["reading"]) == 2
+    scope = catalog.validate_scope(snapshot, Scope(book="甲书", through={"volume_index": 1, "chapter_index": 0}))
+    docs = load_corpus_result("甲书", lib.processed).documents
+    assert scope["through"]["documents"] == [docs[0].doc_id]
+    assert in_scope({"corpus_name": "甲书", "doc_id": docs[0].doc_id, "chapter_index": 0}, scope)
+    assert not in_scope({"corpus_name": "甲书", "doc_id": docs[1].doc_id, "volume_index": 1, "chapter_index": 0}, scope)
+    db = vectorstore.load_vector_db(str(lib.chroma))
+    try:
+        rows = db.get(where=limit_filter(scope), include=["metadatas", "documents"])
+        assert rows["ids"] and all("青铜钟" in t for t in rows["documents"])
+        both = catalog.validate_scope(snapshot, Scope(book="甲书", through={"volume_index": 2, "chapter_index": 0}))
+        rows = db.get(where=limit_filter(both), include=["metadatas", "documents"])
+        assert {"青铜钟", "旧木船"} == {m for m in ("青铜钟", "旧木船") if any(m in t for t in rows["documents"])}
+        db.delete(ids=[rows["ids"][0]])
+        db.add_texts(texts=["错误的块"], ids=["wrong-id"], metadatas=[{"corpus_name": "甲书"}])
+    finally:
+        close_vector_db(db)
+    damaged = catalog.load_library()
+    assert damaged["unavailable"] == ["甲书"]
+    assert [b["name"] for b in damaged["books"]] == ["乙书"]
+    assert damaged["indexed"] == 1
+
+
 def test_old_profile_read_is_nondestructive_and_preserved_after_increment(library, monkeypatch):
     from knowledge_base import workspace_service
     from storage.artifact_store import ArtifactStore

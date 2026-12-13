@@ -17,19 +17,31 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build browser reader
+        working-directory: web
+        run: npm ci --ignore-scripts && npm run format:check && npm run build
+
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,web]" && python -m pip check
 
       - name: Ruff
         run: python -m ruff check .
 
       - name: Pyright
-        run: python -m pyright
+        run: python -m pyright && python -m pyright run_web.py web_api
 
       - name: Compile
-        run: python -m compileall app.py app_services.py build_db.py build_desktop_exe.py core desktop_app knowledge_base llm preprocessing qa retrieval storage run_desktop.py
+        run: python -m compileall -q app.py app_services.py build_db.py build_desktop_exe.py core desktop_app knowledge_base llm preprocessing qa retrieval storage run_desktop.py run_web.py web_api
 
       - name: Offline tests
         run: python -m pytest tests/unit tests/integration tests/eval_runners
+
+      - name: Browser smoke test with offline models
+        run: npm --prefix web test

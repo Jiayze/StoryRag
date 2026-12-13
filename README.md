@@ -1,6 +1,6 @@
 # StoryRAG
 
-StoryRAG 是一个在本机运行的中文小说和长文本问答工具。导入 TXT 后，可以选书提问、查看原文、固定片段继续追问，或把选中的书导出为知识包。桌面端使用 PySide6。
+StoryRAG 是一个在本机运行的中文小说和长文本问答工具。导入 TXT 后，可以选书提问、查看原文、固定片段继续追问，或把选中的书导出为知识包。桌面端使用 PySide6，浏览器端使用 React 和 FastAPI。两个入口共享 Python 检索、问答、配置和书库服务。
 
 **本机运行时，模型请求仍可能把文本发给外部服务。** 请先在设置页或导入预览里核对服务主机和数据流向。模型调用可能产生费用。
 
@@ -11,7 +11,7 @@ StoryRAG 是一个在本机运行的中文小说和长文本问答工具。导�
 | 查询规划与重排 | 启用时分别发送问题和相关线索、问题和候选原文 |
 | 回答与重试 | 问题、历史消息、别名提示、固定原文和检索证据。纠正格式或引文时可能附上上次回复 |
 
-日志、缓存、暂存文件和导出的 ZIP 都可能包含私有内容。
+浏览器只与本机服务通信。网页设置允许修改回答模型、保留片段数、查询分析和邻文扩展。密钥和服务地址仍由本机配置或桌面端管理。日志、缓存、暂存文件和导出的 ZIP 都可能包含私有内容。
 
 ## 快速启动
 
@@ -19,11 +19,31 @@ StoryRAG 是一个在本机运行的中文小说和长文本问答工具。导�
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -e ".[web,dev]"
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
 
 在 `.env` 中填写兼容的对话服务密钥 `DEEPSEEK_API_KEY`。默认 API 编码还需配置 `SILICONFLOW_API_KEY`。服务地址和模型名见 [.env.example](.env.example)。避免把行尾注释写进设置值。
+
+### 浏览器阅读
+
+从源码首次运行或更改前端代码后，使用 Node.js 24 构建页面。只在构建时需要 Node.js。
+
+```powershell
+npm.cmd --prefix web ci --ignore-scripts
+npm.cmd --prefix web run build
+.\StoryRag-Web.cmd
+```
+
+此后可双击 [StoryRag-Web.cmd](StoryRag-Web.cmd)，或运行 `.\.venv\Scripts\python.exe run_web.py`。启动器绑定 `127.0.0.1` 的空闲端口，自动打开浏览器。使用 `--port 8765` 可指定端口，`--no-open` 在终端打印一次性链接。链接有效 5 分钟，请勿转发。无需启动 Vite 开发服务器。
+
+1. 在「我的书架」选择已通过索引核对的书。未登记的 TXT 单独计数。缺块或 ID 不一致的书会提示检查。
+2. 选择全书、指定分卷或「读到某章」。章节从 1 开始显示，以预处理识别的顺序为准。卷序无法核实时不开放按章限制。指定分卷只限定检索分卷，按章模式还会排除合成索引、全书别名、关系表和越界邻文。
+3. 输入问题，按 Enter 发送，Shift + Enter 换行。点击引文编号核对高亮原句。「核对原文」标题栏会按可用宽度显示当前页和相邻页码，最多 5 个。点击页码直接跳转，用左右箭头逐段浏览。窄屏可在原文和问答之间切换。可固定最多 6 个片段用于下一问。
+4. 刷新页面可恢复本次会话和进行中的任务，使用「新建独立会话」打开独立标签页。历史保存在服务进程内，最多 24 轮，当前会话有效 8 小时。草稿和会话凭据保存在该标签页的 sessionStorage。切换书或范围会清除当前会话的历史和固定片段。更新书库或别名会使旧证据失效。
+5. 用右上角「退出本机服务」或终端 Ctrl+C 停止服务。只关闭标签页时，服务仍在运行。桌面端、网页端和建库命令不能同时占用同一预处理目录或向量库。
+
+浏览器服务同源提供页面与 API，使用一次性启动码、会话凭据、Host 和来源检查。它为单用户本机阅读设计，请勿通过反向代理公开。任务队列最多容纳 4 个运行中或等待中的任务，同一时刻执行一个。停止问答后不会保存迟到的结果，网络请求可能要等到返回或超时。
 
 ### 桌面应用
 
@@ -34,11 +54,11 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 .\.venv\Scripts\python.exe build_desktop_exe.py
 ```
 
-第二条命令用于构建 Windows 桌面可执行文件。源码版默认使用项目目录。Windows 可执行文件与常规 wheel 安装默认使用 `%LOCALAPPDATA%\StoryRAG`。可执行文件旁存在 `portable.flag` 时改用同级的 `data/`。
+第二条命令用于构建 Windows 桌面可执行文件。源码版默认使用项目目录。Windows 可执行文件与常规 wheel 安装默认使用 `%LOCALAPPDATA%\StoryRAG`。可执行文件旁存在 `portable.flag` 时改用同级的 `data/`。在已经构建页面的目录生成 wheel 后，安装其 `web` 可选依赖即可运行 `storyrag-web`。
 
 ## 导入、重建与恢复
 
-将文件放在 `docs/书名/卷名.txt`。桌面端也可直接选择外部 TXT。导入已有书默认按文件指纹增量更新，未选中的卷会保留。预览列出新增、替换和跳过的文件。
+将文件放在 `docs/书名/卷名.txt`。桌面和浏览器也可直接选择外部 TXT。导入已有书默认按文件指纹增量更新，未选中的卷会保留。预览列出新增、替换和跳过的文件。网页一次接受最多 60 份 TXT 或一份可信的 ZIP，请将含表单的请求控制在 128 MiB 以内。
 
 ```powershell
 .\.venv\Scripts\python.exe build_db.py
@@ -94,20 +114,25 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 .\.venv\Scripts\python.exe -m pytest tests/unit tests/integration tests/eval_runners
 .\.venv\Scripts\python.exe -m ruff check .
 .\.venv\Scripts\python.exe -m pyright --pythonpath .\.venv\Scripts\python.exe
+.\.venv\Scripts\python.exe -m pyright --pythonpath .\.venv\Scripts\python.exe run_web.py web_api
 .\.venv\Scripts\python.exe run_desktop.py --smoke-test
+npm.cmd --prefix web run format:check
+npm.cmd --prefix web run build
+npm.cmd --prefix web test
 ```
 
-Python 测试默认用隔离目录，真实语料测试需已有相应文本并显式传入 `--real-corpus`。
+Python 测试默认用隔离目录，真实语料测试需已有相应文本并显式传入 `--real-corpus`。浏览器测试使用无头 Microsoft Edge、临时 Chroma、合成小说和离线模型替身。可设置 `STORYRAG_BROWSER` 指定已安装的 Playwright 浏览器通道，或用 `STORYRAG_TEST_PYTHON` 指定项目解释器。运行测试前先构建页面。
 
 | 目录 | 职责 |
 | --- | --- |
 | `desktop_app/` | PySide6 桌面界面 |
+| `web/`、`web_api/` | React / TypeScript 阅读页、同源 API、会话和任务管理 |
 | `knowledge_base/`、`storage/` | 导入、恢复、知识包、向量与文件存取 |
 | `preprocessing/` | 章节切分、分块、实体关系和合成角色索引 |
 | `retrieval/` | 查询规划、混合检索、重排、阅读范围和邻文扩展 |
 | `qa/`、`llm/` | 问答流程、证据组装、模型客户端、引文及结论校验 |
 | `core/`、`providers/` | 配置、日志和服务适配 |
-| `tests/`、`eval/runners/` | 回归测试和评测脚本 |
+| `tests/`、`web/tests/`、`eval/runners/` | 回归测试、浏览器验收和评测脚本 |
 
 ## 数据与版权
 
