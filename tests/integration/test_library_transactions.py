@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 import zipfile
+from base64 import b64decode, b64encode
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -257,6 +259,13 @@ def test_selected_package_is_portable_and_has_no_other_books_or_paths(library, m
         assert "docs/甲书/B.txt" in archive.namelist()
         assert all("乙书" not in p and "未入库" not in p and "unrelated" not in p for p in archive.namelist())
         manifest = json.loads(archive.read(packages.PACKAGE_MANIFEST_NAME))
+        assert manifest["package_version"] == 2
+        assert set(p.split("/")[0] for p in archive.namelist()) == {
+            packages.PACKAGE_MANIFEST_NAME,
+            "docs",
+            "processed",
+            "vectors.jsonl",
+        }
         assert "source_paths" not in manifest
         assert manifest["stats"]["vector_count"] == manifest["stats"]["chunk_count"]
         assert json.loads(archive.read("processed/aliases.json")) == {"甲书": aliases["甲书"]}
@@ -274,16 +283,14 @@ def test_selected_package_is_portable_and_has_no_other_books_or_paths(library, m
                 "storyrag-input-",
             ):
                 assert marker.encode() not in raw, path
-        archive.extractall(lib.root / "unpacked")
-    db = packages.load_vector_db(str(lib.root / "unpacked" / "chroma_db"))
-    try:
-        rows = db.get(include=["metadatas", "documents", "embeddings"])
-        assert set(rows["ids"]) == {k for k, (_t, m, _v) in before[1].items() if m["corpus_name"] == "甲书"}
-        for key, metadata, vec in zip(rows["ids"], rows["metadatas"], rows["embeddings"], strict=True):
-            assert not Path(metadata["source"]).is_absolute()
-            assert vec.tolist() == before[1][key][2]
-    finally:
-        close_vector_db(db)
+        header, *records = map(json.loads, archive.read("vectors.jsonl").splitlines())
+    assert header == {"format": "float32-le", "signature": packages._embedding_signature(manifest)}
+    expected = {k for k, (_t, m, _v) in before[1].items() if m["corpus_name"] == "甲书"}
+    assert len(records) == len(expected) and {r["id"] for r in records} == expected
+    for row in records:
+        text, _, vector = before[1][row["id"]]
+        assert row["document"] == text and not Path(row["metadata"]["source"]).is_absolute()
+        assert b64decode(row["embedding"], validate=True) == struct.pack(f"<{len(vector)}f", *vector)
     dest = Library(lib.root / "restored")
     configure_package_workspace(dest, monkeypatch)
     assert packages.import_knowledge_package(target)["corpus_names"] == ["甲书"]
@@ -295,14 +302,89 @@ def test_selected_package_is_portable_and_has_no_other_books_or_paths(library, m
     )
     db = packages.load_vector_db()
     try:
-        rows2 = db.get(include=["metadatas", "documents"])
-        assert set(rows2["ids"]) == set(rows["ids"])
+        rows2 = db.get(include=["metadatas", "documents", "embeddings"])
+        assert set(rows2["ids"]) == expected
+        for key, vec in zip(rows2["ids"], rows2["embeddings"], strict=True):
+            assert vec.tolist() == before[1][key][2]
+        hits = db.similarity_search_by_vector(OfflineEmbeddings().embed_query("青铜钟"), k=1)
+        assert "青铜钟" in hits[0].page_content
         assert all(
             Path(row["source"]).is_relative_to(dest.docs) or row["source"] == "甲书/__role_index__"
             for row in rows2["metadatas"]
         )
     finally:
         close_vector_db(db)
+
+
+def test_legacy_package_still_imports_from_its_chroma_collection(library, monkeypatch):
+    lib = library
+    lib.add(lib.file("A", "青铜钟"))
+    configure_package_workspace(lib, monkeypatch)
+    before = lib.snapshot()[1]
+    target = lib.root / "legacy.zip"
+    manifest = {
+        "package_version": 1,
+        "package_type": packages.PACKAGE_TYPE,
+        "corpora": list_corpora(lib.processed),
+        **packages._built_embedding_signature(),
+    }
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr(packages.PACKAGE_MANIFEST_NAME, json.dumps(manifest))
+        for root, member in ((lib.docs, "docs"), (lib.processed, "processed"), (lib.chroma, "chroma_db")):
+            for path in root.rglob("*"):
+                if path.is_file():
+                    archive.write(path, Path(member) / path.relative_to(root))
+    dest = Library(lib.root / "legacy-restored")
+    configure_package_workspace(dest, monkeypatch)
+    assert packages.import_knowledge_package(target)["corpus_names"] == ["甲书"]
+    after = dest.snapshot()[1]
+    assert before.keys() == after.keys()
+    assert all(before[key][2] == after[key][2] for key in before)
+
+
+@pytest.mark.parametrize("version", [0, 3, True, "2"])
+def test_unknown_package_version_is_rejected_at_preview(tmp_path, version):
+    path = tmp_path / "unknown.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            packages.PACKAGE_MANIFEST_NAME,
+            json.dumps({"package_type": packages.PACKAGE_TYPE, "package_version": version}),
+        )
+    with pytest.raises(ValueError, match="Unsupported"):
+        packages.inspect_knowledge_package(path)
+
+
+def test_bad_vector_records_fail_before_opening_the_destination(library, monkeypatch):
+    lib = library
+    add_books(lib)
+    configure_package_workspace(lib, monkeypatch)
+    target = lib.root / "source.zip"
+    packages.export_knowledge_package(target, ["甲书"])
+    with zipfile.ZipFile(target) as archive:
+        files = {p: archive.read(p) for p in archive.namelist()}
+    header, *records = map(json.loads, files.pop("vectors.jsonl").splitlines())
+    dest = Library(lib.root / "new")
+    configure_package_workspace(dest, monkeypatch)
+    monkeypatch.setattr(packages, "load_vector_db", lambda *_: pytest.fail("must finish preflight before opening a DB"))
+    bad = lib.root / "bad.zip"
+    for rows in (
+        None,
+        [header, *records[:-1]],
+        [header, records[0], *records[:-1]],
+        [dict(header, signature={}), *records],
+        [header, dict(records[0], embedding="!"), *records[1:]],
+        [header, dict(records[0], embedding="AAAAAA=="), *records[1:]],
+        [header, dict(records[0], embedding=b64encode(struct.pack("<f", float("nan"))).decode()), *records[1:]],
+        [header, dict(records[0], document="不符"), *records[1:]],
+    ):
+        with zipfile.ZipFile(bad, "w") as archive:
+            for member, data in files.items():
+                archive.writestr(member, data)
+            if rows is not None:
+                archive.writestr("vectors.jsonl", "\n".join(map(json.dumps, rows)))
+        with pytest.raises(ValueError):
+            packages.import_knowledge_package(bad)
+        assert not dest.chroma.exists() and not dest.docs.exists()
 
 
 def test_export_rejects_wrong_scope_changed_files_and_preserves_previous_zip(library, monkeypatch):
