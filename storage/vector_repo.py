@@ -35,6 +35,20 @@ class ChromaRepository:
         return _inspect_collection(path, collection_name)
 
     @staticmethod
+    def corpus_id_sets(path: Path, collection_name: str, names: list[str]) -> dict[str, set[str]]:
+        """Read only identifiers, without creating a missing collection or loading an embedding model."""
+        if not names or not _looks_like_chroma_db(path):
+            return {}
+        client = chromadb.PersistentClient(path=str(path))
+        try:
+            collection = client.get_collection(collection_name, embedding_function=None)
+            return {name: set(collection.get(where={"corpus_name": name}, include=[])["ids"]) for name in names}
+        except chromadb.errors.NotFoundError:
+            return {}
+        finally:
+            close_chroma_client(client)
+
+    @staticmethod
     def open(
         path: Path,
         collection_name: str,

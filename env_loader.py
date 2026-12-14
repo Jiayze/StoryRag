@@ -7,11 +7,13 @@ PORTABLE_MARKER = "portable.flag"
 
 
 def application_data_root() -> Path:
-    if not getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False):
+        install_dir = Path(sys.executable).resolve().parent
+        if (install_dir / PORTABLE_MARKER).is_file():
+            return install_dir / "data"
+    elif PROJECT_ROOT.name.lower() not in {"site-packages", "dist-packages"}:
         return PROJECT_ROOT
-    install_dir = Path(sys.executable).resolve().parent
-    if (install_dir / PORTABLE_MARKER).is_file():
-        return install_dir / "data"
+    # A wheel's site-packages directory is neither a workspace nor a safe home for credentials.
     local_app_data = os.getenv("LOCALAPPDATA")
     return (Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local") / "StoryRAG"
 

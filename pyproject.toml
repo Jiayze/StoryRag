@@ -8,6 +8,7 @@ dependencies = [
     "PySide6==6.11.1",
     "openai==2.31.0",
     "httpx>=0.28,<1",
+    "filelock>=3.16,<4",
     "langchain-chroma==1.1.0",
     "langchain-core==1.4.0",
     "pydantic==2.12.5",
@@ -60,6 +61,7 @@ combine-as-imports = true
 [tool.pyright]
 include = [
     "core", "env_loader.py", "llm/schemas.py",
+    "knowledge_base/portable.py", "knowledge_base/reading_catalog.py", "knowledge_base/transactions.py",
     "retrieval/reading.py", "qa/evidence.py", "eval/runners/compare_prompt_evidence.py",
 ]
 typeCheckingMode = "basic"

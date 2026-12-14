@@ -32,7 +32,7 @@ LATE_SIGNATURE = {
 def _write_package(path, signature: dict) -> None:
     manifest = {
         "package_type": package_service.PACKAGE_TYPE,
-        "package_version": package_service.PACKAGE_VERSION,
+        "package_version": 1,  # These legacy fixtures use the stored Chroma collection.
         "corpora": [{"corpus_name": "测试库", "chunk_count": 2}],
         **signature,
     }
@@ -69,14 +69,11 @@ def test_export_records_stored_late_encoding_even_when_current_config_is_api(tmp
     monkeypatch.setattr(package_service, "PROCESSED_DIR", tmp_path / "processed")
     monkeypatch.setattr(package_service, "read_collection_info", lambda: _collection_info(LATE_SIGNATURE))
     monkeypatch.setattr(retrieval_config, "embedding_collection_metadata", lambda: API_SIGNATURE.copy())
-    monkeypatch.setattr(package_service, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
     monkeypatch.setattr(package_service, "_selected_corpora_for_package", lambda _: [corpus])
     monkeypatch.setattr(package_service, "load_vector_db", lambda: object())
     monkeypatch.setattr(package_service, "close_vector_db", lambda _: None)
     monkeypatch.setattr(package_service, "_validate_vector_counts", lambda *_args, **_kwargs: {"测试库": 2})
-    monkeypatch.setattr(package_service, "_write_selected_docs_to_zip", lambda *_args: None)
-    monkeypatch.setattr(package_service, "_write_selected_processed_to_zip", lambda *_args: None)
-    monkeypatch.setattr(package_service, "_write_directory_to_zip", lambda *_args: None)
+    monkeypatch.setattr(package_service, "stage_package", lambda _db, corpora, *_: corpora)
 
     target = tmp_path / "package.zip"
     package_service.export_knowledge_package(target)

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import retrieval.config as retrieval_config
-from core import get_logger
+from core import get_logger, raise_if_cancelled
 from core.zip_files import check_zip_member, package_path_parts, safe_extract_zip
+from preprocessing.loader import quick_text_signature
 from preprocessing.storage import (
     CORPORA_DIRNAME,
     corpus_processed_dir,
@@ -21,19 +24,29 @@ from preprocessing.storage import (
 from retrieval import (
     CHROMA_COLLECTION_NAME,
     CHROMA_DB_DIR,
+    COLLECTION_CONFIGURATION,
     PROCESSED_DIR,
     close_vector_db,
-    load_vector_db,
     read_collection_info,
 )
+from storage.artifact_store import ArtifactStore
 from storage.vector_repo import ChromaRepository
 
-from .service import DOC_DIR, ensure_doc_dir, get_all_txt_files
+from .portable import prepare_import, read_vectors, stage_package
+from .service import DOC_DIR
+from .transactions import (
+    BookChange,
+    assert_corpus_identity,
+    corpus_ids,
+    document_target,
+    library_lock,
+    library_transaction,
+    relative_document,
+)
 from .workspace_service import (
     available_corpus_names,
     configured_embedding_model,
     safe_list_processed_corpora,
-    safe_load_processed_manifest,
 )
 
 logger = get_logger(__name__)
@@ -41,7 +54,7 @@ logger = get_logger(__name__)
 
 PACKAGE_MANIFEST_NAME = "storyrag_package_manifest.json"
 PACKAGE_TYPE = "storyrag_kb_package"
-PACKAGE_VERSION = 1
+PACKAGE_VERSION = 2
 MAX_PACKAGE_MANIFEST_BYTES = 16 << 20
 
 
@@ -74,60 +87,76 @@ def _built_embedding_signature() -> dict[str, Any]:
     return _embedding_signature(retrieval_config.embedding_collection_metadata())
 
 
-def export_knowledge_package(target_zip_path: str | Path, corpus_names: list[str] | None = None) -> dict[str, Any]:
+def load_vector_db(path: str | None = None):
+    """Package operations copy precomputed embeddings and never need an API client."""
+    return ChromaRepository.open(
+        Path(path or CHROMA_DB_DIR), CHROMA_COLLECTION_NAME, COLLECTION_CONFIGURATION,
+        retrieval_config.embedding_collection_metadata, lambda _: None,
+    )
+
+
+def export_knowledge_package(
+    target_zip_path: str | Path, corpus_names: list[str] | None = None, *, cancel_event: Event | None = None,
+) -> dict[str, Any]:
+    raise_if_cancelled(cancel_event)
     target_path = Path(target_zip_path).resolve()
+    if target_path.suffix.lower() != ".zip" or any(
+        target_path.is_relative_to(Path(root).resolve()) for root in (DOC_DIR, PROCESSED_DIR, CHROMA_DB_DIR)
+    ):
+        raise ValueError("请选择书库目录以外的 ZIP 文件。")
     target_path.parent.mkdir(parents=True, exist_ok=True)
-
-    manifest = safe_load_processed_manifest()
-    corpora = _selected_corpora_for_package(corpus_names)
-    if not corpora:
-        raise ValueError("No processed corpora are available to export.")
-    if not Path(CHROMA_DB_DIR).exists():
-        raise ValueError("Chroma DB directory does not exist. Build the knowledge base first.")
-
-    vector_db = load_vector_db()
-    try:
-        vector_counts = _validate_vector_counts(vector_db, corpora, source_label="Current workspace")
-    finally:
-        close_vector_db(vector_db)
-
-    package_manifest = {
-        "package_type": PACKAGE_TYPE,
-        "package_version": PACKAGE_VERSION,
-        "created_at": datetime.now(UTC).isoformat(),
-        "app_name": "StoryRAG",
-        "corpora": corpora,
-        **_built_embedding_signature(),
-        "chroma_collection": CHROMA_COLLECTION_NAME,
-        "source_paths": {
-            "docs": str(DOC_DIR),
-            "processed": str(PROCESSED_DIR),
-            "chroma_db": str(CHROMA_DB_DIR),
-        },
-        "stats": {
-            "document_count": sum(int(item.get("document_count", 0) or 0) for item in corpora),
-            "chunk_count": sum(int(item.get("chunk_count", 0) or 0) for item in corpora),
-            "relation_count": sum(int(item.get("relation_count", 0) or 0) for item in corpora),
-            "global_chunk_count": int(manifest.get("chunk_count", 0) or 0),
-            "vector_count": sum(vector_counts.values()),
-        },
-    }
-
-    with zipfile.ZipFile(target_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(PACKAGE_MANIFEST_NAME, json.dumps(package_manifest, ensure_ascii=False, indent=2))
-        _write_selected_docs_to_zip(archive, corpora)
-        _write_selected_processed_to_zip(archive, corpora)
-        aliases_path = PROCESSED_DIR / "aliases.json"
-        if aliases_path.exists():
-            archive.write(aliases_path, "processed/aliases.json")
-        _write_directory_to_zip(archive, Path(CHROMA_DB_DIR), "chroma_db")
-
-    return {
-        "path": str(target_path),
-        "corpus_count": len(corpora),
-        "document_count": package_manifest["stats"]["document_count"],
-        "chunk_count": package_manifest["stats"]["chunk_count"],
-    }
+    with library_lock(PROCESSED_DIR), tempfile.TemporaryDirectory(prefix="storyrag-export-") as tmp:
+        corpora = _selected_corpora_for_package(corpus_names)
+        if not corpora:
+            raise ValueError("No processed corpora are available to export.")
+        if not Path(CHROMA_DB_DIR).exists():
+            raise ValueError("Chroma DB directory does not exist. Build the knowledge base first.")
+        stage = Path(tmp)
+        vector_db = load_vector_db()
+        try:
+            counts = _validate_vector_counts(vector_db, corpora, source_label="Current workspace")
+            signature = _built_embedding_signature()
+            corpora = stage_package(vector_db, corpora, signature, DOC_DIR, PROCESSED_DIR, stage, cancel_event)
+        finally:
+            close_vector_db(vector_db)
+        stats = {field: sum(int(item.get(field) or 0) for item in corpora)
+                 for field in ("document_count", "chunk_count", "relation_count")}
+        stats["vector_count"] = sum(counts.values())
+        package_manifest = {
+            "package_type": PACKAGE_TYPE,
+            "package_version": PACKAGE_VERSION,
+            "created_at": datetime.now(UTC).isoformat(),
+            "app_name": "StoryRAG",
+            "corpora": corpora,
+            **signature,
+            "chroma_collection": CHROMA_COLLECTION_NAME,
+            "stats": stats,
+        }
+        data = json.dumps(package_manifest, ensure_ascii=False, indent=2).encode()
+        if len(data) > MAX_PACKAGE_MANIFEST_BYTES:
+            raise ValueError("Knowledge package manifest exceeds the size limit.")
+        with tempfile.NamedTemporaryFile(dir=target_path.parent, delete=False) as file:
+            partial = Path(file.name)
+        try:
+            with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(PACKAGE_MANIFEST_NAME, data)
+                for path in sorted(stage.rglob("*")):
+                    if path.is_file():
+                        raise_if_cancelled(cancel_event)
+                        with path.open("rb") as source, archive.open(
+                            path.relative_to(stage).as_posix(), "w", force_zip64=True
+                        ) as member:
+                            while block := source.read(1 << 20):
+                                raise_if_cancelled(cancel_event)
+                                member.write(block)
+            if _read_package_manifest(partial) != package_manifest:
+                raise ValueError("导出清单复核失败。")
+            raise_if_cancelled(cancel_event)
+            os.replace(partial, target_path)
+        finally:
+            partial.unlink(missing_ok=True)
+    return {"path": str(target_path), "corpus_count": len(corpora),
+            "document_count": stats["document_count"], "chunk_count": stats["chunk_count"]}
 
 
 def inspect_knowledge_package(zip_path: str | Path) -> dict[str, Any]:
@@ -153,7 +182,15 @@ def inspect_knowledge_package(zip_path: str | Path) -> dict[str, Any]:
     }
 
 
-def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = False) -> dict[str, Any]:
+def import_knowledge_package(
+    zip_path: str | Path, *, overwrite_corpora: bool = False, cancel_event: Event | None = None,
+) -> dict[str, Any]:
+    raise_if_cancelled(cancel_event)
+    with library_lock(PROCESSED_DIR):
+        return _import_package(zip_path, overwrite_corpora=overwrite_corpora, cancel_event=cancel_event)
+
+
+def _import_package(zip_path: str | Path, *, overwrite_corpora: bool, cancel_event: Event | None) -> dict[str, Any]:
     info = inspect_knowledge_package(zip_path)
     package_model = str(info.get("embedding_model") or "").strip()
     local_model = str(info.get("local_embedding_model") or "").strip()
@@ -199,32 +236,51 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
             raise ValueError("Package contains no valid corpora.")
 
         _validate_imported_artifacts(temp_dir, corpora)
-        package_collection = read_collection_info(temp_dir / "chroma_db")
-        if package_collection.available and _collection_embedding_signature(package_collection) != package_signature:
-            raise ValueError("Package embedding metadata does not match its stored vector collection.")
-        imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
+        raise_if_cancelled(cancel_event)
+        if info.get("manifest", {}).get("package_version", 1) == 1:
+            package_collection = read_collection_info(temp_dir / "chroma_db")
+            if package_collection.available and _collection_embedding_signature(package_collection) != package_signature:
+                raise ValueError("Package embedding metadata does not match its stored vector collection.")
+            imported_payloads = _load_validated_import_payloads(temp_dir / "chroma_db", corpora)
+        else:
+            imported_payloads = read_vectors(temp_dir, corpora, package_signature, cancel_event)
+        prepare_import(temp_dir, corpora, imported_payloads, DOC_DIR)
+        raise_if_cancelled(cancel_event)
+        for name in corpus_names:
+            assert_corpus_identity(name, DOC_DIR, PROCESSED_DIR)
+        replacements = {item["corpus_name"]: _replacement_files(temp_dir, item) for item in corpora}
         local_db = load_vector_db()
-        rollback_dir = Path(tmp) / "rollback"
-        rollback_payloads = None
-        aliases_before = None
         try:
-            rollback_dir.mkdir()
-            rollback_payloads = _snapshot_local_corpora(local_db, corpus_names, rollback_dir)
-            aliases_before = load_aliases(PROCESSED_DIR)
-            for corpus_name in corpus_names:
-                _delete_local_corpus(local_db, corpus_name)
-
-            _upsert_chroma_payloads(local_db, imported_payloads)
-            _copy_imported_docs(temp_dir, corpus_names)
-            _copy_imported_processed(temp_dir, corpora)
-            _merge_imported_aliases(temp_dir, corpus_names)
-            _rewrite_global_processed_manifest()
-            _validate_vector_counts(local_db, corpora, source_label="Imported workspace")
-        except Exception:
-            if rollback_payloads is not None and aliases_before is not None:
-                logger.exception("Knowledge package import failed; rolling back local corpora.")
-                _restore_local_corpora(local_db, corpus_names, rollback_dir, rollback_payloads, aliases_before)
-            raise
+            changes = []
+            for item in corpora:
+                name = item["corpus_name"]
+                original = corpus_ids(local_db, name)
+                if (original or corpus_processed_dir(name, PROCESSED_DIR).exists()) and (
+                    not overwrite_corpora or name not in conflicts
+                ):
+                    raise ValueError("本地书库与预览不一致，请重新确认覆盖范围。")
+                files = replacements[name]
+                changes.append(BookChange(name, original, set(imported_payloads[name]["ids"]), files))
+            with library_transaction(
+                local_db, changes=changes, docs=DOC_DIR, processed=PROCESSED_DIR, db_path=Path(CHROMA_DB_DIR),
+                cancel_event=cancel_event,
+            ):
+                for change in changes:
+                    raise_if_cancelled(cancel_event)
+                    payload = imported_payloads[change.name]
+                    for start in range(0, len(payload["ids"]), 256):
+                        raise_if_cancelled(cancel_event)
+                        ChromaRepository(local_db).upsert(**{k: v[start:start+256] for k, v in payload.items()})
+                    stale = list(set(change.original_ids) - change.expected_ids)
+                    for start in range(0, len(stale), 500):
+                        raise_if_cancelled(cancel_event)
+                        local_db.delete(ids=stale[start:start+500])
+                    target = corpus_processed_dir(change.name, PROCESSED_DIR)
+                    with ArtifactStore(PROCESSED_DIR).stage_corpus(target) as staged:
+                        source = corpus_processed_dir(change.name, temp_dir / "processed")
+                        shutil.copytree(source, staged, dirs_exist_ok=True)
+                _merge_imported_aliases(temp_dir, corpus_names)
+                _rewrite_global_processed_manifest()
         finally:
             close_vector_db(local_db)
 
@@ -233,6 +289,8 @@ def import_knowledge_package(zip_path: str | Path, *, overwrite_corpora: bool = 
 
 def _selected_corpora_for_package(corpus_names: list[str] | None) -> list[dict[str, Any]]:
     selected = {name.strip() for name in (corpus_names or []) if str(name).strip()}
+    if corpus_names is not None and not selected:
+        raise ValueError("请选择至少一本已入库的书。")
     corpora = []
     for item in safe_list_processed_corpora():
         corpus_name = str(item.get("corpus_name", "")).strip()
@@ -241,47 +299,9 @@ def _selected_corpora_for_package(corpus_names: list[str] | None) -> list[dict[s
         if selected and corpus_name not in selected:
             continue
         corpora.append(dict(item))
+    if selected - {item["corpus_name"] for item in corpora}:
+        raise ValueError("所选书库不存在或尚未完成建库。")
     return corpora
-
-
-def _write_selected_docs_to_zip(archive: zipfile.ZipFile, corpora: list[dict[str, Any]]) -> None:
-    names = {str(item.get("corpus_name", "")).strip() for item in corpora if str(item.get("corpus_name", "")).strip()}
-    for corpus_name in names:
-        corpus_dir = DOC_DIR / corpus_name
-        if corpus_dir.exists():
-            _write_directory_to_zip(archive, corpus_dir, f"docs/{corpus_name}")
-    for path in get_all_txt_files(DOC_DIR):
-        try:
-            relative = path.relative_to(DOC_DIR)
-        except Exception:
-            continue
-        if relative.parts and relative.parts[0] in names:
-            continue
-        # Legacy root-level docs are only exported if their processed manifest names them.
-        for corpus in corpora:
-            for doc in corpus.get("documents", []) or []:
-                if isinstance(doc, dict) and doc.get("relative_path") == str(relative).replace("\\", "/"):
-                    archive.write(path, f"docs/{relative.as_posix()}")
-
-
-def _write_selected_processed_to_zip(archive: zipfile.ZipFile, corpora: list[dict[str, Any]]) -> None:
-    manifest_path = PROCESSED_DIR / "manifest.json"
-    if manifest_path.exists():
-        archive.write(manifest_path, "processed/manifest.json")
-    for corpus in corpora:
-        storage_name = str(corpus.get("storage_name") or sanitize_corpus_name(str(corpus.get("corpus_name", ""))))
-        corpus_dir = PROCESSED_DIR / CORPORA_DIRNAME / storage_name
-        if corpus_dir.exists():
-            _write_directory_to_zip(archive, corpus_dir, f"processed/{CORPORA_DIRNAME}/{storage_name}")
-
-
-def _write_directory_to_zip(archive: zipfile.ZipFile, source_dir: Path, prefix: str) -> None:
-    source_dir = Path(source_dir)
-    if not source_dir.exists():
-        return
-    for path in source_dir.rglob("*"):
-        if path.is_file():
-            archive.write(path, f"{prefix}/{path.relative_to(source_dir).as_posix()}")
 
 
 def _read_package_manifest(zip_path: Path) -> dict[str, Any]:
@@ -301,6 +321,9 @@ def _read_package_manifest(zip_path: Path) -> dict[str, Any]:
         raise ValueError("Invalid zip file.") from exc
     if not isinstance(payload, dict) or payload.get("package_type") != PACKAGE_TYPE:
         raise ValueError("This is not a StoryRAG knowledge package.")
+    version = payload.get("package_version", 1)
+    if type(version) is not int or version not in (1, PACKAGE_VERSION):
+        raise ValueError("Unsupported StoryRAG knowledge package version.")
     return payload
 
 
@@ -395,6 +418,8 @@ def _validate_imported_artifacts(temp_dir: Path, corpora: list[dict[str, Any]]) 
         if len(package_path_parts(corpus_name)) != 1 or storage_name != sanitize_corpus_name(corpus_name):
             raise ValueError(f"Invalid knowledge package corpus path: {corpus_name!r}, {storage_name!r}.")
         package_path_parts(storage_name)
+        if any(sanitize_corpus_name(previous).casefold() == storage_name.casefold() for previous in allowed_corpora):
+            raise ValueError("Duplicate or conflicting corpus names in package.")
         allowed_corpora.add(corpus_name)
         for root, name in ((DOC_DIR, corpus_name), (PROCESSED_DIR / CORPORA_DIRNAME, storage_name)):
             if not (root / name).resolve().is_relative_to(root.resolve()):
@@ -415,13 +440,15 @@ def _validate_imported_artifacts(temp_dir: Path, corpora: list[dict[str, Any]]) 
             if not isinstance(document, dict):
                 continue
             relative = Path(*package_path_parts(str(document.get("relative_path", "")).replace("\\", "/")))
+            if relative in declared_documents:
+                raise ValueError("Duplicate document in package manifest.")
             declared_documents.add(relative)
             if not (imported_docs / relative).is_file():
                 problems.append(f"{corpus_name}: missing source document '{relative.as_posix()}'")
     for source in imported_docs.rglob("*"):
         if source.is_file():
             relative = source.relative_to(imported_docs)
-            if relative.parts[0] not in allowed_corpora and relative not in declared_documents:
+            if relative not in declared_documents:
                 problems.append(f"Undeclared source document '{relative.as_posix()}'")
             if not (DOC_DIR / relative).resolve().is_relative_to(DOC_DIR.resolve()):
                 problems.append(f"Source document target leaves the workspace: '{relative.as_posix()}'")
@@ -429,123 +456,26 @@ def _validate_imported_artifacts(temp_dir: Path, corpora: list[dict[str, Any]]) 
         raise ValueError("Knowledge package files are incomplete: " + "; ".join(problems))
 
 
-def _upsert_chroma_payloads(local_db, payloads: dict[str, dict[str, list[Any]]]) -> None:
-    for corpus_name, payload in payloads.items():
-        if not payload["ids"]:
-            raise ValueError(f"Cannot import corpus '{corpus_name}' without vectors.")
-        ChromaRepository(local_db).upsert(
-            ids=payload["ids"],
-            documents=payload["documents"],
-            metadatas=payload["metadatas"],
-            embeddings=payload["embeddings"],
-        )
-
-
-def _snapshot_local_corpora(local_db, corpus_names: list[str], rollback_dir: Path) -> dict[str, dict[str, list[Any]]]:
-    payloads: dict[str, dict[str, list[Any]]] = {}
-    docs_root = rollback_dir / "docs"
-    processed_root = rollback_dir / "processed"
-    for corpus_name in corpus_names:
-        payload = ChromaRepository(local_db).get(
-            where={"corpus_name": corpus_name},
-            include=["documents", "metadatas", "embeddings"],
-        )
-        payloads[corpus_name] = _normalize_chroma_payload(payload)
-
-        source_docs = DOC_DIR / corpus_name
-        if source_docs.exists():
-            shutil.copytree(source_docs, docs_root / corpus_name)
-
-        source_processed = corpus_processed_dir(corpus_name, PROCESSED_DIR)
-        if source_processed.exists():
-            shutil.copytree(
-                source_processed,
-                processed_root / sanitize_corpus_name(corpus_name),
-            )
-    return payloads
-
-
-def _restore_local_corpora(
-    local_db,
-    corpus_names: list[str],
-    rollback_dir: Path,
-    payloads: dict[str, dict[str, list[Any]]],
-    aliases_before: dict[str, Any],
-) -> None:
-    try:
-        for corpus_name in corpus_names:
-            _delete_local_corpus(local_db, corpus_name)
-        _upsert_chroma_payloads(
-            local_db,
-            {name: payload for name, payload in payloads.items() if payload["ids"]},
-        )
-
-        docs_root = rollback_dir / "docs"
-        processed_root = rollback_dir / "processed"
-        for corpus_name in corpus_names:
-            source_docs = docs_root / corpus_name
-            if source_docs.exists():
-                shutil.copytree(source_docs, DOC_DIR / corpus_name)
-
-            storage_name = sanitize_corpus_name(corpus_name)
-            source_processed = processed_root / storage_name
-            if source_processed.exists():
-                shutil.copytree(
-                    source_processed,
-                    PROCESSED_DIR / CORPORA_DIRNAME / storage_name,
-                )
-        save_aliases(aliases_before, PROCESSED_DIR)
-        _rewrite_global_processed_manifest()
-    except Exception:
-        logger.critical("Knowledge package rollback failed.", exc_info=True)
-        raise
-
-
-def _delete_local_corpus(vector_db, corpus_name: str) -> None:
-    try:
-        existing = ChromaRepository(vector_db).get(where={"corpus_name": corpus_name}, include=[])
-        ids = existing.get("ids", []) if isinstance(existing, dict) else []
-        if ids:
-            vector_db.delete(ids=ids)
-    except Exception:
-        logger.warning("删除语料 %r 的向量记录失败,继续清理本地文件", corpus_name, exc_info=True)
-    corpus_dir = DOC_DIR / corpus_name
-    if corpus_dir.exists():
-        shutil.rmtree(corpus_dir)
-    processed_dir = corpus_processed_dir(corpus_name, PROCESSED_DIR)
-    if processed_dir.exists():
-        shutil.rmtree(processed_dir)
-
-
-def _copy_imported_docs(temp_dir: Path, corpus_names: list[str]) -> None:
-    imported_docs = temp_dir / "docs"
-    if not imported_docs.exists():
-        return
-    ensure_doc_dir(DOC_DIR)
-    for source in imported_docs.rglob("*"):
-        if not source.is_file():
-            continue
-        relative = source.relative_to(imported_docs)
-        target = DOC_DIR / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-
-
-def _copy_imported_processed(temp_dir: Path, corpora: list[dict[str, Any]]) -> None:
-    imported_root = temp_dir / "processed" / CORPORA_DIRNAME
-    if not imported_root.exists():
-        return
-    target_root = PROCESSED_DIR / CORPORA_DIRNAME
-    target_root.mkdir(parents=True, exist_ok=True)
-    for corpus in corpora:
-        corpus_name = str(corpus.get("corpus_name", "")).strip()
-        storage_name = str(corpus.get("storage_name") or sanitize_corpus_name(corpus_name))
-        source = imported_root / storage_name
-        target = target_root / storage_name
-        if source.exists():
-            if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(source, target)
+def _replacement_files(stage: Path, item: dict) -> dict[str, Path | None]:
+    """Only previously indexed, unchanged TXT may be replaced or removed on ZIP overwrite."""
+    name = item["corpus_name"]
+    manifest = ArtifactStore.read_json(corpus_processed_dir(name, PROCESSED_DIR) / "manifest.json")
+    files: dict[str, Path | None] = {}
+    for doc in manifest.get("documents", []):
+        relative = relative_document(name, doc["relative_path"])
+        target = document_target(DOC_DIR, name, relative)
+        if target.exists():
+            if quick_text_signature(target, DOC_DIR)["normalized_sha1"] != doc.get("normalized_sha1"):
+                raise ValueError(f"本地原文已变更，请先备份或更新：{relative}")
+            files[relative] = None
+    registered = {relative.casefold(): relative for relative in files}
+    for doc in item["documents"]:
+        relative = relative_document(name, doc["relative_path"])
+        target = document_target(DOC_DIR, name, relative)
+        if registered.get(relative.casefold(), relative) != relative or (target.exists() and relative not in files):
+            raise ValueError(f"导入会覆盖未登记或大小写不同的原文：{relative}")
+        files[relative] = stage / "docs" / relative
+    return files
 
 
 def _merge_imported_aliases(temp_dir: Path, corpus_names: list[str]) -> None:

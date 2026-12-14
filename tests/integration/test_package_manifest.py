@@ -131,7 +131,6 @@ def test_export_rejects_incomplete_workspace_and_closes_db(tmp_path, monkeypatch
     corpus = {"corpus_name": "基地", "storage_name": "基地", "chunk_count": 2}
 
     monkeypatch.setattr(package_service, "CHROMA_DB_DIR", str(db_dir))
-    monkeypatch.setattr(package_service, "safe_load_processed_manifest", lambda: {"chunk_count": 2})
     monkeypatch.setattr(package_service, "_selected_corpora_for_package", lambda _: [corpus])
     monkeypatch.setattr(package_service, "load_vector_db", lambda: vector_db)
     monkeypatch.setattr(package_service, "close_vector_db", closed.append)

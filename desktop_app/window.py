@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from app_services import (
     ask_story_question,
     available_corpus_names,
+    data_flow_notice,
     delete_file_volumes,
     embedding_model_change_notice,
     export_knowledge_package,
@@ -50,6 +51,7 @@ from app_services import (
     load_workspace_snapshot,
     normalize_top_k,
     preview_incremental_update,
+    preview_rebuild,
     rebuild_knowledge_base_from_local_files,
     rebuild_selected_corpus,
     reorder_file_volumes,
@@ -61,6 +63,7 @@ from core import get_logger
 from core.http_headers import EXTRA_HEADERS_SETTING, parse_extra_headers_json
 from qa.context import format_selected_contexts
 from retrieval import format_debug_table
+from storage.artifact_store import sanitize_corpus_name
 
 from .dialogs import (
     AliasManagerDialog,
@@ -227,7 +230,7 @@ class StoryRagWindow(QMainWindow):
         self.processed_chunks_value = QLabel("--")
         self.relations_value = QLabel("--")
         for label, value, row, col in (
-            ("文本文件", self.indexed_files_value, 1, 0),
+            ("已入库文件", self.indexed_files_value, 1, 0),
             ("向量块", self.vector_chunks_value, 1, 1),
             ("处理块", self.processed_chunks_value, 2, 0),
             ("关系数", self.relations_value, 2, 1),
@@ -621,6 +624,11 @@ class StoryRagWindow(QMainWindow):
         build_fallback_layout.addWidget(build_fallback_tip)
         form.addRow("建库失败策略", build_fallback_box)
         form.addRow("高级", self.show_debug_checkbox)
+        self.data_flow_label = QLabel("\n".join(data_flow_notice() + data_flow_notice(building=True)))
+        self.data_flow_label.setTextFormat(Qt.PlainText)
+        self.data_flow_label.setWordWrap(True)
+        self.data_flow_label.setProperty("muted", True)
+        form.addRow("当前数据流向", self.data_flow_label)
         layout.addLayout(form, 1)
 
         button_row = QHBoxLayout()
@@ -645,6 +653,7 @@ class StoryRagWindow(QMainWindow):
 
         self.doc_dir_label.setText(f"文档目录：{snapshot.get('doc_dir', '--')}")
         self.indexed_files_value.setText(str(snapshot.get("indexed_file_count", 0)))
+        self.indexed_files_value.setToolTip(f"文档目录共有 {snapshot.get('source_file_count', 0)} 份 TXT，包含未入库文件")
         self.vector_chunks_value.setText(str(snapshot.get("vector_chunk_count", 0)))
         self.processed_chunks_value.setText(str(manifest.get("chunk_count", 0)))
         self.relations_value.setText(str(manifest.get("relation_count", 0)))
@@ -701,6 +710,7 @@ class StoryRagWindow(QMainWindow):
             return
         self._sync_debug_tab_visibility()
         self._append_log("运行设置已保存并应用。")
+        self.data_flow_label.setText("\n".join(data_flow_notice() + data_flow_notice(building=True)))
         self.refresh_model_options(show_message=False)
         # 读向量库元数据在真实库上约 0.5s(250MB / 8000+ 向量),而且这里是 GUI 线程;
         # 只有用户确实改了 embedding 模型时才值得付这个代价。
@@ -797,7 +807,8 @@ class StoryRagWindow(QMainWindow):
         if not file_paths:
             return
 
-        dialog = CorpusTargetDialog(available_corpus_names(), self)
+        existing = available_corpus_names()
+        dialog = CorpusTargetDialog(existing, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
@@ -805,7 +816,24 @@ class StoryRagWindow(QMainWindow):
         if not corpus_name:
             QMessageBox.warning(self, "缺少知识库名称", "请先提供知识库名称。")
             return
+        if dialog.existing_radio.isChecked():
+            self._confirm_incremental_update(file_paths, corpus_name)
+            return
+        if any(sanitize_corpus_name(name).casefold() == sanitize_corpus_name(corpus_name).casefold() for name in existing):
+            QMessageBox.warning(self, "知识库名称重复", "该名称对应的存储目录已存在，请选择导入到现有知识库或更换名称。")
+            return
 
+        try:
+            preview = preview_incremental_update(file_paths, corpus_name=corpus_name)
+        except Exception as exc:
+            QMessageBox.warning(self, "无法预览导入", str(exc))
+            return
+        message = (
+            f"将新建“{corpus_name}”，共 {preview['added_files']} 份 TXT，预计 {preview['estimated_chunks']} 个正文分块。\n"
+            + "\n".join(data_flow_notice(building=True)) + "\n是否继续？"
+        )
+        if QMessageBox.question(self, "确认新建书库", message, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         self._run_async(
             rebuild_knowledge_base_from_local_files,
             file_paths,
@@ -835,10 +863,17 @@ class StoryRagWindow(QMainWindow):
         corpus_name = dialog.selected_corpus_name()
         if not corpus_name:
             return
+        try:
+            removed = preview_rebuild(corpus_name)
+        except Exception as exc:
+            QMessageBox.warning(self, "无法预览重建", str(exc))
+            return
+        warning = "\n以下原文已缺失，将移除对应索引：\n" + "\n".join(removed) if removed else ""
         reply = QMessageBox.question(
             self,
             "确认强制重建",
-            f"将重新处理“{corpus_name}”下全部 TXT，并重新生成向量。这个操作成本较高。\n是否继续？",
+            f"将重新处理“{corpus_name}”下全部 TXT，并重新生成向量。这个操作成本较高。{warning}\n"
+            + "\n".join(data_flow_notice(building=True)) + "\n是否继续？",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -848,6 +883,7 @@ class StoryRagWindow(QMainWindow):
         self._run_async(
             rebuild_selected_corpus,
             corpus_name,
+            confirmed_removals=removed,
             model=self._selected_build_model(),
             busy_text=f"正在重建知识库：{corpus_name}",
             progress_title="重建知识库",
@@ -875,10 +911,14 @@ class StoryRagWindow(QMainWindow):
         corpus_name = dialog.selected_corpus_name()
         if not corpus_name:
             return
+        self._confirm_incremental_update(file_paths, corpus_name)
+
+    def _confirm_incremental_update(self, file_paths: list[str], corpus_name: str) -> None:
         try:
             preview = preview_incremental_update(file_paths, corpus_name=corpus_name)
-        except Exception:
-            preview = {}
+        except Exception as exc:
+            QMessageBox.warning(self, "无法预览增量更新", str(exc))
+            return
         message = (
             f"将增量更新“{corpus_name}”。\n\n"
             f"新增文件：{preview.get('added_files', 0)}\n"
@@ -886,15 +926,16 @@ class StoryRagWindow(QMainWindow):
             f"跳过未变化文件：{preview.get('skipped_files', 0)}\n"
             f"预计新增/重建 chunks：{preview.get('estimated_chunks', 0)}\n"
             f"会调用 DS 预处理：{'是' if preview.get('will_call_deepseek') else '否'}\n"
-            f"会调用 Embedding：{'是' if preview.get('will_call_embedding') else '否'}\n\n"
-            "未变化文件不会重跑高成本步骤。是否继续？"
+            f"会调用远程 Embedding：{'是' if preview.get('will_call_embedding') else '否'}\n"
+            f"将替换：{'、'.join(preview.get('files', {}).get('updated', [])) or '无'}\n\n"
+            + "\n".join(data_flow_notice(building=True)) + "\n更新会替换同名文件，保留未选中的卷。是否继续？"
         )
         reply = QMessageBox.question(
             self,
             "确认增量更新",
             message,
             QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
+            QMessageBox.No,
         )
         if reply != QMessageBox.Yes:
             return
@@ -925,6 +966,13 @@ class StoryRagWindow(QMainWindow):
         QMessageBox.information(self, "别名已保存", "别名表已保存，后续检索会自动扩展关键词。")
 
     def export_package(self) -> None:
+        scope = self._selected_search_scope()
+        if not scope["corpora"]:
+            QMessageBox.warning(self, "请选择知识库", "导出前请勾选至少一个知识库。")
+            return
+        if scope["volumes"]:
+            QMessageBox.warning(self, "只支持整本导出", "当前选择包含部分卷，请勾选需要导出的整本知识库。")
+            return
         target_path, _ = QFileDialog.getSaveFileName(
             self,
             "导出 StoryRAG 建库包",
@@ -936,10 +984,11 @@ class StoryRagWindow(QMainWindow):
         self._run_async(
             export_knowledge_package,
             target_path,
-            corpus_names=self._selected_corpus_names(),
+            corpus_names=scope["corpora"],
             busy_text="正在导出建库包",
             success_handler=self._handle_export_package_success,
             error_title="导出失败",
+            cancellable=True,
         )
 
     def import_package(self) -> None:
@@ -1325,9 +1374,18 @@ class StoryRagWindow(QMainWindow):
         existing_corpora = set(existing_scope.get("corpora", []) if isinstance(existing_scope, dict) else [])
         self.corpus_tree.blockSignals(True)
         self.corpus_tree.clear()
-        names = [str(item.get("corpus_name", "")).strip() for item in corpora if str(item.get("corpus_name", "")).strip()]
-        for name in names:
+        for record in corpora:
+            name = str(record.get("corpus_name", "")).strip()
+            if not name:
+                continue
             root = QTreeWidgetItem([name])
+            profiles = [p for p in record.get("preprocessing_profiles") or [] if isinstance(p, dict)]
+            if profiles:
+                lines = [
+                    f"{p.get('pipeline_version') or '未知'} · 分块 {p.get('chunk_size') or '未知'} / 重叠 {p.get('chunk_overlap') if p.get('chunk_overlap') is not None else '未知'} · {p.get('document_count', 0)} 份"
+                    for p in profiles
+                ]
+                root.setToolTip(0, "\n".join((["该库混用了多种预处理配置"] if len(profiles) > 1 else []) + lines))
             root.setFlags(root.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsDropEnabled)
             root.setFlags(root.flags() & ~Qt.ItemIsDragEnabled)
             root.setData(0, Qt.UserRole, {"type": "corpus", "corpus_name": name})

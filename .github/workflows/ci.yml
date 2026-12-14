@@ -17,6 +17,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Isolate project dependencies from runner tools
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Resolve-Path .venv/Scripts).Path >> $env:GITHUB_PATH
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip

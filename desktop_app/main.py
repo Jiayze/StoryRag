@@ -3,7 +3,10 @@ from __future__ import annotations
 import sys
 import traceback
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from core.config import CHROMA_DB_DIR, PROCESSED_DIR
+from knowledge_base.transactions import application_lock
 
 from .theme import apply_theme
 from .window import StoryRagWindow
@@ -25,10 +28,16 @@ def main(argv: list[str] | None = None) -> int:
     apply_theme(app)
 
     is_smoke_test = "--smoke-test" in argv
-    window = StoryRagWindow(auto_refresh_models=not is_smoke_test)
-    if is_smoke_test:
-        print("SMOKE_OK")
-        return 0
-
-    window.show()
-    return app.exec()
+    try:
+        with application_lock(PROCESSED_DIR, CHROMA_DB_DIR):
+            window = StoryRagWindow(auto_refresh_models=not is_smoke_test)
+            if is_smoke_test:
+                print("SMOKE_OK")
+                return 0
+            window.show()
+            return app.exec()
+    except RuntimeError as exc:
+        if is_smoke_test:
+            raise
+        QMessageBox.warning(None, "无法打开书库", str(exc))
+        return 1

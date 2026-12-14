@@ -4,6 +4,26 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
+def profile_summary(documents: list[dict[str, Any]], fallback_version: str) -> dict[str, Any]:
+    """Summarize recorded settings only. Never label old text with today's defaults."""
+    profiles: dict[tuple, int] = {}
+    for item in documents:
+        key = (
+            str(item.get("pipeline_version") or fallback_version),
+            item.get("chunk_size"),
+            item.get("chunk_overlap"),
+        )
+        profiles[key] = profiles.get(key, 0) + 1
+    versions = {key[0] for key in profiles}
+    return {
+        "pipeline_version": "mixed" if len(versions) > 1 else next(iter(versions), fallback_version),
+        "preprocessing_profiles": [
+            {"pipeline_version": version, "chunk_size": size, "chunk_overlap": overlap, "document_count": count}
+            for (version, size, overlap), count in profiles.items()
+        ],
+    }
+
+
 @dataclass(slots=True)
 class SourceDocumentArtifact:
     doc_id: str
@@ -97,8 +117,7 @@ class PreprocessingResult:
     volumes: list[dict[str, Any]] = field(default_factory=list)
 
     def build_manifest(self) -> dict[str, Any]:
-        return {
-            "pipeline_version": self.pipeline_version,
+        manifest = {
             "generated_at": self.generated_at,
             "document_count": len(self.documents),
             "chapter_count": len(self.chapters),
@@ -115,6 +134,9 @@ class PreprocessingResult:
                     "normalized_sha1": item.normalized_sha1,
                     "chapter_count": item.chapter_count,
                     "chunk_count": item.chunk_count,
+                    "pipeline_version": item.metadata.get("pipeline_version") or self.pipeline_version,
+                    "chunk_size": item.metadata.get("chunk_size"),
+                    "chunk_overlap": item.metadata.get("chunk_overlap"),
                     "volume_id": item.metadata.get("volume_id"),
                     "volume_label": item.metadata.get("volume_label"),
                     "volume_index": item.metadata.get("volume_index"),
@@ -122,3 +144,5 @@ class PreprocessingResult:
                 for item in self.documents
             ],
         }
+        manifest.update(profile_summary(manifest["documents"], self.pipeline_version))
+        return manifest

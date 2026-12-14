@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import time
 from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -27,6 +29,7 @@ from preprocessing.role_index import rebuild_role_indexes
 from preprocessing.storage import (
     PROCESSED_DIR,
     load_aliases,
+    sanitize_corpus_name,
     volume_records_from_documents,
 )
 from retrieval import (
@@ -41,6 +44,17 @@ from retrieval.config import embedding_collection_metadata, embedding_mode
 from retrieval.vectorstore import validate_embedding_configuration
 from storage.vector_repo import ChromaRepository
 
+from .transactions import (
+    application_lock,
+    assert_corpus_identity,
+    checked_child,
+    corpus_ids,
+    corpus_transaction,
+    library_lock,
+    pending_imports,
+    recover_import,
+)
+
 logger = get_logger(__name__)
 
 
@@ -53,7 +67,7 @@ def ensure_doc_dir(directory: Path = DOC_DIR) -> Path:
 
 
 def ensure_corpus_dir(corpus_name: str, directory: Path = DOC_DIR) -> Path:
-    corpus_dir = ensure_doc_dir(directory) / corpus_name
+    corpus_dir = checked_child(ensure_doc_dir(directory), corpus_name)
     corpus_dir.mkdir(parents=True, exist_ok=True)
     return corpus_dir
 
@@ -98,56 +112,125 @@ def build_vector_db_from_files(
     if not file_paths:
         raise ValueError("No .txt files were provided for indexing.")
 
-    doc_dir = ensure_doc_dir(DOC_DIR)
-    normalized_paths = [Path(path).resolve() for path in file_paths]
-    _emit_progress(progress_callback, 5, "已准备待处理文件")
-    result = preprocess_files(
-        normalized_paths,
-        base_dir=doc_dir,
-        aliases_by_corpus=_load_preprocessing_aliases(),
-        use_llm_enrichment=use_llm_enrichment,
-        llm_model=llm_model,
-        progress_callback=progress_callback,
-        progress_start=5,
-        progress_end=82,
-        cancel_event=cancel_event,
-    )
-    if not result.chunks:
-        raise ValueError("No valid text chunks were generated from the provided files.")
+    # The public facade is scoped to the supplied books. Never clear unrelated collections.
+    doc_dir = DOC_DIR.resolve()
+    groups: dict[str, list[Path]] = {}
+    storage: dict[str, str] = {}
+    for source in file_paths:
+        path = Path(source)
+        if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".txt":
+            raise ValueError("请选择书库目录中的 TXT 文件。")
+        relative = path.resolve().relative_to(doc_dir)
+        name = relative.parts[0] if len(relative.parts) > 1 else path.stem
+        assert_corpus_identity(name, DOC_DIR, PROCESSED_DIR)
+        key = sanitize_corpus_name(name).casefold()
+        if storage.setdefault(key, name) != name:
+            raise ValueError("本次选择的知识库名称冲突。")
+        groups.setdefault(name, []).append(path.resolve())
 
+    db = None
+    documents = []
+    build = update_corpus_vector_db_incremental if incremental else build_corpus_vector_db
+    with library_lock(PROCESSED_DIR):
+        for name, paths in groups.items():
+            if db is not None:
+                _close_vector_db(db)
+            raise_if_cancelled(cancel_event)
+            db, written, *_ = build(
+                name, file_paths=paths, db_path=db_path, use_llm_enrichment=use_llm_enrichment, llm_model=llm_model,
+                progress_callback=progress_callback, cancel_event=cancel_event,
+            )
+            documents.extend(written)
+    assert db is not None
+    return db, documents
+
+
+def _serialized_build(func):
+    @wraps(func)
+    def run(corpus_name: str, **kwargs):
+        with library_lock(PROCESSED_DIR):
+            assert_corpus_identity(corpus_name, DOC_DIR, PROCESSED_DIR)
+            return func(corpus_name, **kwargs)
+    return run
+
+
+def _prepare_sources(result: PreprocessingResult, name: str, staged_root: Path | None) -> None:
+    if any(doc.corpus_name != name or not doc.chunk_count for doc in result.documents):
+        raise ValueError("文件不属于目标知识库或没有可索引正文。")
+    if staged_root is None:
+        return
+    # Keep stable IDs based on <book>/<file>, but never persist the staging path.
+    for doc in result.documents:
+        doc.metadata["base_dir"] = str(DOC_DIR.resolve())
+    for records in (result.documents, result.chapters, result.chunks, result.relations):
+        for row in records:
+            if row.metadata.get("is_synthetic_role_index") and row.source_path == f"{name}/__role_index__":
+                continue
+            relative = Path(row.source_path).resolve().relative_to(staged_root.resolve())
+            if len(relative.parts) != 2 or relative.parts[0] != name:
+                raise ValueError("暂存文件不属于目标知识库。")
+            row.source_path = str(DOC_DIR.resolve() / relative)
+
+
+def _commit_corpus(
+    vector_db, name, db_path, result, documents, sources, progress_callback, cancel_event, *, incremental=False,
+):
+    existing_ids = _existing_corpus_document_ids(vector_db, name)
+    expected = {chunk.chunk_id for chunk in result.chunks}
+    if len(expected) != len(result.chunks):
+        raise ValueError("本次生成的分块 ID 重复。")
     ensure_processed_dir(PROCESSED_DIR)
-    _emit_progress(progress_callback, 84, "正在保存预处理结果")
-    persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
+    with corpus_transaction(
+        db=vector_db, name=name, docs=DOC_DIR, processed=PROCESSED_DIR, db_path=Path(db_path),
+        original_ids=existing_ids, expected_ids=expected, sources=sources, cancel_event=cancel_event,
+    ):
+        _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
+        raise_if_cancelled(cancel_event)
+        _add_documents(vector_db, documents, preprocessing_result=result)
+        raise_if_cancelled(cancel_event)
+        stale_ids = sorted(set(existing_ids) - expected)
+        if stale_ids:
+            _emit_progress(progress_callback, 94, f"正在清理旧 chunks：{len(stale_ids)} 条")
+            for offset in range(0, len(stale_ids), 500):
+                raise_if_cancelled(cancel_event)
+                vector_db.delete(ids=stale_ids[offset : offset + 500])
+        raise_if_cancelled(cancel_event)
+        if incremental:
+            _update_vector_metadata_from_result(vector_db, result)
+        _emit_progress(progress_callback, 97, "正在保存和校验预处理结果")
+        raise_if_cancelled(cancel_event)
+        if incremental:
+            persist_corpus_result(name, result, output_dir=PROCESSED_DIR)
+        else:
+            persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
 
-    documents = [artifact_to_document(chunk) for chunk in result.chunks]
-    _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
-    if incremental:
-        vector_db = upsert_documents(documents, db_path=db_path, cancel_event=cancel_event, preprocessing_result=result)
-    else:
-        vector_db = rebuild_vector_db(documents, db_path=db_path, cancel_event=cancel_event, preprocessing_result=result)
-    _emit_progress(progress_callback, 100, "向量库构建完成")
-    return vector_db, documents
 
-
+@_serialized_build
 def build_corpus_vector_db(
     corpus_name: str,
     *,
     file_paths: list[Path] | None = None,
+    staged_root: Path | None = None,
+    allow_removals: bool = False,
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
     progress_callback: Callable[[int, str], None] | None = None,
     cancel_event: Event | None = None,
 ) -> tuple[Chroma, list[Document]]:
-    target_files = file_paths or get_corpus_txt_files(corpus_name, DOC_DIR)
+    target_files = get_corpus_txt_files(corpus_name, DOC_DIR) if file_paths is None else file_paths
     if not target_files:
         raise ValueError(f"No .txt files found for corpus '{corpus_name}'.")
 
-    doc_dir = ensure_doc_dir(DOC_DIR)
+    doc_dir = staged_root or ensure_doc_dir(DOC_DIR)
     normalized_paths = [Path(path).resolve() for path in target_files]
     existing_volume_state = load_corpus_result(corpus_name, PROCESSED_DIR)
     if existing_volume_state is not None:
         _normalize_existing_file_volumes(existing_volume_state)
+        requested = {_relative_path(path, doc_dir) for path in normalized_paths}
+        removed = {doc.relative_path for doc in existing_volume_state.documents} - requested
+        if removed and not allow_removals:
+            raise ValueError("本次重建会移除已有卷，请使用增量更新或先确认移除清单：" + "、".join(sorted(removed)))
     _emit_progress(progress_callback, 5, f"已准备知识库“{corpus_name}”的 {len(normalized_paths)} 个文件")
     result = preprocess_files(
         normalized_paths,
@@ -164,24 +247,16 @@ def build_corpus_vector_db(
     if not result.chunks:
         raise ValueError("No valid text chunks were generated from the provided files.")
 
+    _prepare_sources(result, corpus_name, staged_root)
     documents = [artifact_to_document(chunk) for chunk in result.chunks]
     _emit_progress(progress_callback, 84, "正在加载向量库")
     raise_if_cancelled(cancel_event)
     vector_db = _load_or_create_vector_db(Path(db_path), cancel_event=cancel_event)
     try:
-        existing_ids = set(_existing_corpus_document_ids(vector_db, corpus_name))
-        new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
-        _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
-        raise_if_cancelled(cancel_event)
-        _add_documents(vector_db, documents, preprocessing_result=result)
-        stale_ids = sorted(existing_ids - new_ids)
-        if stale_ids:
-            _emit_progress(progress_callback, 94, f"正在清理旧 chunks：{len(stale_ids)} 条")
-            logger.info("Removing %d stale chunks for corpus '%s'.", len(stale_ids), corpus_name)
-            vector_db.delete(ids=stale_ids)
-        ensure_processed_dir(PROCESSED_DIR)
-        _emit_progress(progress_callback, 97, "正在保存预处理结果")
-        persist_preprocessing_result(result, output_dir=PROCESSED_DIR)
+        _commit_corpus(
+            vector_db, corpus_name, db_path, result, documents, normalized_paths if staged_root else [],
+            progress_callback, cancel_event,
+        )
         _emit_progress(progress_callback, 100, "向量库构建完成")
     except BaseException:
         # 取消/异常时把已经打开的客户端关掉,否则句柄一直留到进程退出
@@ -190,10 +265,12 @@ def build_corpus_vector_db(
     return vector_db, documents
 
 
+@_serialized_build
 def update_corpus_vector_db_incremental(
     corpus_name: str,
     *,
     file_paths: list[Path],
+    staged_root: Path | None = None,
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
@@ -203,7 +280,7 @@ def update_corpus_vector_db_incremental(
     if not file_paths:
         raise ValueError("No .txt files were provided for incremental indexing.")
 
-    doc_dir = ensure_doc_dir(DOC_DIR)
+    doc_dir = staged_root or ensure_doc_dir(DOC_DIR)
     normalized_paths = [Path(path).resolve() for path in file_paths]
     _emit_progress(progress_callback, 5, "正在检查文件变化")
     existing = load_corpus_result(corpus_name, PROCESSED_DIR)
@@ -219,13 +296,21 @@ def update_corpus_vector_db_incremental(
     for path in normalized_paths:
         loaded = _quick_load_text(path, doc_dir)
         existing_doc = existing_by_relative.get(loaded["relative_path"])
-        if existing_doc and existing_doc.normalized_sha1 == loaded["normalized_sha1"]:
+        if (existing_doc and existing_doc.normalized_sha1 == loaded["normalized_sha1"]
+                and (not staged_root or (
+                    (DOC_DIR / loaded["relative_path"]).is_file()
+                    and _quick_load_text(DOC_DIR / loaded["relative_path"], DOC_DIR)["normalized_sha1"] == loaded["normalized_sha1"]
+                ))):
             skipped_paths.append(path)
         else:
             changed_paths.append(path)
 
     vector_db = _load_or_create_vector_db(Path(db_path), cancel_event=cancel_event)
     try:
+        raise_if_cancelled(cancel_event)
+        previous = {chunk.chunk_id for chunk in existing.chunks} if existing else set()
+        if previous != set(_existing_corpus_document_ids(vector_db, corpus_name)):
+            raise RuntimeError("原库向量与预处理清单不一致，请检查后再重建该库。")
         if not changed_paths:
             _emit_progress(progress_callback, 100, "没有文件变化，增量更新完成")
             return vector_db, [], {
@@ -252,6 +337,7 @@ def update_corpus_vector_db_incremental(
         if not result.chunks:
             raise ValueError("No valid text chunks were generated from the selected files.")
 
+        _prepare_sources(result, corpus_name, staged_root)
         changed_doc_ids = {document.doc_id for document in result.documents}
         changed_relative_paths = {document.relative_path for document in result.documents}
         existing_replaced_docs = [
@@ -260,8 +346,6 @@ def update_corpus_vector_db_incremental(
             if document.relative_path in changed_relative_paths
         ]
         replaced_doc_ids = {document.doc_id for document in existing_replaced_docs}
-        ids_to_delete = _chunk_ids_for_docs(existing, replaced_doc_ids) if existing else []
-        ids_to_delete.extend(_role_index_chunk_ids(existing) if existing else [])
 
         _emit_progress(progress_callback, 86, "正在合并增量预处理结果")
         merged_result = _merge_corpus_results(
@@ -278,19 +362,10 @@ def update_corpus_vector_db_incremental(
             for chunk in merged_result.chunks
             if chunk.doc_id in changed_doc_ids or chunk.metadata.get("is_synthetic_role_index")
         ]
-        new_ids = {str(document.id or document.metadata.get("chunk_id")) for document in documents}
-        _emit_progress(progress_callback, 88, f"正在写入向量库：{len(documents)} 个 chunks")
-        raise_if_cancelled(cancel_event)
-        _add_documents(vector_db, documents, preprocessing_result=merged_result)
-        stale_ids = sorted(set(ids_to_delete) - new_ids)
-        if stale_ids:
-            logger.info("Incremental update removes %d stale chunks after successful upsert.", len(stale_ids))
-            _emit_progress(progress_callback, 94, f"正在删除旧 chunks：{len(stale_ids)} 条")
-            vector_db.delete(ids=stale_ids)
-        _update_vector_metadata_from_result(vector_db, merged_result)
-        ensure_processed_dir(PROCESSED_DIR)
-        _emit_progress(progress_callback, 97, "正在保存增量结果")
-        persist_corpus_result(corpus_name, merged_result, output_dir=PROCESSED_DIR)
+        _commit_corpus(
+            vector_db, corpus_name, db_path, merged_result, documents, changed_paths if staged_root else [],
+            progress_callback, cancel_event, incremental=True,
+        )
         added_files = sum(1 for document in result.documents if document.relative_path not in existing_by_relative)
         updated_files = len(result.documents) - added_files
         _emit_progress(progress_callback, 100, "增量更新完成")
@@ -311,6 +386,7 @@ def update_corpus_vector_db_incremental(
 def rebuild_existing_corpus(
     corpus_name: str,
     *,
+    allow_removals: bool = False,
     use_llm_enrichment: bool | None = None,
     llm_model: str | None = None,
     db_path: str = CHROMA_DB_DIR,
@@ -323,6 +399,7 @@ def rebuild_existing_corpus(
     return build_corpus_vector_db(
         corpus_name,
         file_paths=target_files,
+        allow_removals=allow_removals,
         use_llm_enrichment=use_llm_enrichment,
         llm_model=llm_model,
         db_path=db_path,
@@ -540,22 +617,6 @@ def _update_vector_metadata_from_result(vector_db, result: PreprocessingResult, 
         )
 
 
-def _chunk_ids_for_docs(result: PreprocessingResult | None, doc_ids: set[str]) -> list[str]:
-    if result is None or not doc_ids:
-        return []
-    return [chunk.chunk_id for chunk in result.chunks if chunk.doc_id in doc_ids]
-
-
-def _role_index_chunk_ids(result: PreprocessingResult | None) -> list[str]:
-    if result is None:
-        return []
-    return [chunk.chunk_id for chunk in result.chunks if chunk.metadata.get("is_synthetic_role_index")]
-
-
-def _role_index_doc_ids(result: PreprocessingResult) -> set[str]:
-    return {chunk.doc_id for chunk in result.chunks if chunk.metadata.get("is_synthetic_role_index")}
-
-
 def artifact_to_document(chunk) -> Document:
     chunk_id, metadata, text = chunk_to_payload(chunk)
     return Document(page_content=text, metadata=_sanitize_metadata_for_chroma(metadata), id=chunk_id)
@@ -680,12 +741,7 @@ def _delete_existing_corpus_documents(vector_db: Chroma, corpus_name: str) -> No
 
 
 def _existing_corpus_document_ids(vector_db: Chroma, corpus_name: str) -> list[str]:
-    try:
-        existing = ChromaRepository(vector_db).get(where={"corpus_name": corpus_name}, include=[])
-    except Exception:
-        return []
-    ids = existing.get("ids", []) if isinstance(existing, dict) else []
-    return [str(item) for item in ids]
+    return corpus_ids(vector_db, corpus_name)
 
 
 def _embed_documents_with_context(
@@ -860,28 +916,63 @@ def _close_vector_db(vector_db: Chroma) -> None:
     close_vector_db(vector_db)
 
 
-def main() -> None:
-    target_files = get_all_txt_files(DOC_DIR)
+def recover_pending_imports(docs: Path, processed: Path, db_path: Path) -> int:
+    with library_lock(processed, recovery=True):
+        markers = pending_imports(processed)
+        if not markers:
+            return 0
+        if len(markers) != 1 or not (db_path / "chroma.sqlite3").is_file():
+            raise RuntimeError("未找到唯一的恢复记录或原向量库缺失，请核对目录。")
+        # Restoring already computed vectors requires no model or credentials.
+        db = ChromaRepository.open(
+            db_path, CHROMA_COLLECTION_NAME, COLLECTION_CONFIGURATION,
+            embedding_collection_metadata, lambda _metadata: None,
+        )
+        try:
+            recover_import(db, docs, processed, db_path, markers[0])
+        finally:
+            _close_vector_db(db)
+        shutil.rmtree(markers[0].parent, ignore_errors=True)
+        return 1
 
-    if not target_files:
-        logger.warning(f"No .txt files found in {DOC_DIR}.")
-        logger.info("Put your source text files into the docs directory and run again.")
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="按书导入 TXT。未指定范围时仅列出文件。")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--corpus", help="仅处理指定的 docs 子目录")
+    scope.add_argument("--all", action="store_true", help="显式选择所有目录，包括尚未入库的文件")
+    scope.add_argument("--recover", action="store_true", help="恢复中断的 TXT 或知识包导入")
+    parser.add_argument("--dry-run", action="store_true", help="只列出输入，不加载模型和向量库")
+    parser.add_argument("--rebuild", action="store_true", help="重新计算所选库中的全部文件，默认只更新变更文件")
+    args = parser.parse_args(argv)
+    if args.recover:
+        if args.dry_run or args.rebuild:
+            parser.error("--recover 请单独使用")
+        with application_lock(PROCESSED_DIR, CHROMA_DB_DIR, recovery=True):
+            count = recover_pending_imports(DOC_DIR, PROCESSED_DIR, Path(CHROMA_DB_DIR))
+        print(f"已恢复 {count} 次中断的导入。")
         return
-
-    logger.info(f"Found {len(target_files)} text files in {DOC_DIR}:")
-    for file_path in target_files:
-        logger.info(f" - {file_path}")
-
-    logger.info("\nStart preprocessing documents and rebuilding vector DB...")
-    vector_db, documents = build_vector_db_from_files(target_files)
-    try:
-        logger.info(f"Generated {len(documents)} chunks.")
-        logger.info(f"Processed artifacts directory: {PROCESSED_DIR}")
-        logger.info(f"Chroma DB directory: {CHROMA_DB_DIR}")
-        logger.info(f"Collection count: {ChromaRepository(vector_db).count()}")
-    finally:
-        # CLI 一次性进程,但也不必把句柄留到退出(便于脚本化/被别处调用时不留副作用)
-        _close_vector_db(vector_db)
+    root = checked_child(DOC_DIR, args.corpus) if args.corpus else DOC_DIR
+    grouped: dict[str, list[Path]] = {}
+    for path in sorted(root.rglob("*.txt")):
+        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(DOC_DIR.resolve()):
+            continue
+        relative = path.relative_to(DOC_DIR)
+        name = relative.parts[0] if len(relative.parts) > 1 else path.stem
+        grouped.setdefault(name, []).append(path)
+        print(relative.as_posix())
+    if not grouped:
+        print("未找到符合条件的 TXT 文件。")
+        return
+    if args.dry_run or not (args.corpus or args.all):
+        print(f"预览 {len(grouped)} 个知识库。使用 --corpus 名称 或 --all 执行导入。")
+        return
+    with application_lock(PROCESSED_DIR, CHROMA_DB_DIR):
+        for name, paths in grouped.items():
+            build = build_corpus_vector_db if args.rebuild else update_corpus_vector_db_incremental
+            db, documents, *_ = build(name, file_paths=paths)
+            _close_vector_db(db)
+            print(f"{name} 已写入 {len(documents)} 个分块。")
 
 
 def _sanitize_metadata_for_chroma(metadata: dict[str, object]) -> dict[str, Any]:

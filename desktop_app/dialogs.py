@@ -329,7 +329,7 @@ class CorpusTargetDialog(QDialog):
         self.new_box = new_box
         self.existing_box = existing_box
 
-        tip = QLabel("导入后只会重建目标知识库，不会动其他小说。")
+        tip = QLabel("导入到已有知识库时会先预览增量更新。同名文件可能被替换，未选择的卷会保留。")
         tip.setProperty("muted", True)
         tip.setWordWrap(True)
         root.addWidget(tip)

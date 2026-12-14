@@ -1,10 +1,8 @@
 # StoryRAG
 
-StoryRAG 是一个**本地运行的中文小说 / 长文本知识库问答桌面应用**。它从 `.txt` 文件构建本地 Chroma 向量库,结合元数据与可选的 LLM 预处理增强检索,并以**受检索证据约束**的方式作答、给出引用与可信度护栏。
+StoryRAG 是一个在本机运行的中文小说和长文本问答工具。导入 TXT 后，可以选书提问、查看原文、固定片段继续追问，或把选中的书导出为知识包。桌面端使用 PySide6。
 
-面向个人阅读 / 研究场景:导入文本 → 建立索引 → 提问 → 查看证据 → 固定上下文继续追问 → 知识库打包导出 / 导入。
-
-**本机运行时，模型请求仍可能把文本发给外部服务。** 模型调用可能产生费用。
+**本机运行时，模型请求仍可能把文本发给外部服务。** 请先在设置页或导入预览里核对服务主机和数据流向。模型调用可能产生费用。
 
 | 阶段 | 配置远程服务时可能发出的内容 |
 | --- | --- |
@@ -13,84 +11,53 @@ StoryRAG 是一个**本地运行的中文小说 / 长文本知识库问答桌面
 | 查询规划与重排 | 启用时分别发送问题和相关线索、问题和候选原文 |
 | 回答与重试 | 问题、历史消息、别名提示、固定原文和检索证据。纠正格式或引文时可能附上上次回复 |
 
-## 功能特性
+日志、缓存、暂存文件和导出的 ZIP 都可能包含私有内容。
 
-- **桌面界面**(PySide6):左侧建库 / 选库,中间对话,右侧证据与详情。
-- **本地预处理**:章节切分、分块、实体抽取、关系线索、合成「角色总表」块。
-- **混合检索**:稠密向量 + 词面关键词 + 元数据 + 关系信号 + 分卷过滤,按问题类型动态调权;可选相邻上下文扩展补全叙事上下文。
-- **可选 LLM 增强**(DeepSeek 兼容接口):查询规划会一次完成检索词改写与多路检索判断;需要多路检索时,会先完成全部本地检索,再统一生成最终答案。查询规划与本地相邻上下文扩展均可在设置中开关。
-- **Embedding 客户端**(SiliconFlow / OpenAI 兼容):分批、**并发、超时、失败退避重试**。
-- **知识库管理**:多语料导入、增量更新、别名管理、建库包导出 / 导入、后台建库进度、详细日志与调试证据视图。
-- **动态模型列表**:设置页可从 DeepSeek 兼容 API 刷新可用模型列表。
+## 快速启动
 
-## 目录结构
-
-| 目录 | 职责 |
-|------|------|
-| `desktop_app/` | PySide6 桌面界面 |
-| `knowledge_base/` | 语料导入、预处理编排、Chroma 写入 |
-| `preprocessing/` | 文本加载、分块、元数据抽取、产物持久化 |
-| `retrieval/` | 查询分析、混合排序、向量库访问、上下文扩展、格式化 |
-| `qa/` | 问答主流程、可选分解、追问证据 |
-| `llm/` | OpenAI 兼容客户端、提示词、响应 schema、证据约束校验 |
-| `core/` | 配置收口与日志 |
-| `tests/` | 策略点与纯函数回归测试 |
-
-## 环境要求
-
-- Python **3.11 / 3.12 / 3.13**
-- **DeepSeek 兼容**的对话 API Key(答案生成 + 可选 LLM 预处理)
-- **SiliconFlow 兼容**的 Embedding API Key(建库与查询向量化)
-
-安装运行依赖:
+使用 Python 3.11 至 3.13。在项目根目录打开 PowerShell。已有虚拟环境可以跳过第一行，已有配置会保留。
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -e .
-```
-
-开发 / 测试依赖:
-
-```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
 
-## 配置
+在 `.env` 中填写兼容的对话服务密钥 `DEEPSEEK_API_KEY`。默认 API 编码还需配置 `SILICONFLOW_API_KEY`。服务地址和模型名见 [.env.example](.env.example)。避免把行尾注释写进设置值。
 
-从 `.env.example` 复制一份本地 `.env`,填入你自己的 Key:
+### 桌面应用
+
+只使用桌面端时，安装 `pip install -e .` 即可。桌面端保留模型和密钥配置、分卷管理、整书重建与调试详情。
 
 ```powershell
-Copy-Item .env.example .env
+.\.venv\Scripts\python.exe run_desktop.py
+.\.venv\Scripts\python.exe build_desktop_exe.py
 ```
 
-必填:
+第二条命令用于构建 Windows 桌面可执行文件。源码版默认使用项目目录。Windows 可执行文件与常规 wheel 安装默认使用 `%LOCALAPPDATA%\StoryRAG`。可执行文件旁存在 `portable.flag` 时改用同级的 `data/`。
 
-```dotenv
-DEEPSEEK_API_KEY=
-SILICONFLOW_API_KEY=
+## 导入、重建与恢复
+
+将文件放在 `docs/书名/卷名.txt`。桌面端也可直接选择外部 TXT。导入已有书默认按文件指纹增量更新，未选中的卷会保留。预览列出新增、替换和跳过的文件。
+
+```powershell
+.\.venv\Scripts\python.exe build_db.py
+.\.venv\Scripts\python.exe build_db.py --corpus "我的书" --dry-run
+.\.venv\Scripts\python.exe build_db.py --corpus "我的书"
+.\.venv\Scripts\python.exe build_db.py --corpus "我的书" --rebuild
 ```
 
-常用可选项:
+- 第一条和带 `--dry-run` 的命令只列出待处理文件，不打开向量库或调用模型。第三条增量导入指定目录，第四条重新计算该书全部 TXT。显式传入 `--all` 才会处理所有目录及根目录下的单文件书，包含尚未登记的评测语料。各书分别提交。
+- 强制重建发现旧卷缺失时会停止。需要移除缺卷的索引时，在桌面端核对清单并确认。正常导入不会自动迁移旧库。新旧文件混用时按文档记录处理版本、分块大小和重叠，缺失信息标为未知。切换向量模型或编码方式前，先在独立目录重建和验证。
+- TXT 和建库包导入会暂存原文，并在 `processed/.ingest-*/` 备份受影响书籍的向量、预处理产物、相关 TXT、全局清单与别名。请预留足够磁盘空间。写入异常或取消会尝试恢复。若中断后仍有 `active.json`，先关闭读写书库的程序，保持原来的路径设置，再运行下方命令。恢复使用备份中的向量，无需再次请求模型。
+- ZIP 包含所选书的已登记全文、预处理结果、别名及向量，覆盖到全书所有章节。导出会核对原文指纹和向量内容。确认整书覆盖会移除旧清单中不再包含的卷。未登记的其他文件会保留，遇到同名冲突或手工改动请先核对并备份。仅导入可信来源的知识包。
+- 新导出的 v2 包用 `vectors.jsonl` 保存所选记录和小端 float32 向量，避免把数据库内部文件打进 ZIP。导入时在本机重建索引，无需重新调用嵌入模型。新版可读取 v1 旧包。接收 v2 包的电脑需先升级到支持该格式的版本。
 
-```dotenv
-DEEPSEEK_MODEL=deepseek-v4-flash
-DEEPSEEK_API_BASE=https://api.deepseek.com
-RAG_EMBEDDING_MODEL=BAAI/bge-m3
-SILICONFLOW_API_BASE=https://api.siliconflow.cn/v1
-RAG_EMBEDDING_CONCURRENCY=8       # Embedding 建库并发数,长建库不建议 >16
-RAG_TOP_K=3
-RAG_QUERY_PREPROCESS_USE_DEEPSEEK=true    # 查询改写和多路检索规划
-RAG_DOC_DIR=docs
-RAG_PROCESSED_DIR=processed
-RAG_CHROMA_DB_DIR=chroma_db
+```powershell
+.\.venv\Scripts\python.exe build_db.py --recover
 ```
 
-更多选项见 `.env.example`。应用内的「设置」对话框也能把这些值写回本地 `.env`。
-
-`RAG_QUERY_PREPROCESS_USE_DEEPSEEK` 会让模型改写问题，并判断是否需要多路检索。`RAG_EXPAND_NEIGHBORS` 默认开启，为排名前 3 个候选片段补入前后相邻 chunk，无需额外调用模型。两项设置保存后会作用于下一次提问。
-
-打包版使用 `%LOCALAPPDATA%\StoryRAG` 保存 `.env`、文档、处理产物、向量库与缓存。若在可执行文件同级创建 `portable.flag`，数据则写入同级的 `data/`。
+若恢复失败，请保留恢复目录，核对原库、磁盘空间和权限后再试。恢复记录只用于撤回中断的操作，重要书库仍需独立备份。
 
 ## 检索与回答
 
@@ -102,38 +69,9 @@ RAG_CHROMA_DB_DIR=chroma_db
 
 [固定排名的证据组装对照](eval/experiments/prompt_evidence/report.md)记录了正文规模、引文覆盖、缺失回放和适用范围。
 
-## 使用
-
-启动桌面应用:
-
-```powershell
-.\.venv\Scripts\python.exe run_desktop.py
-```
-
-直接对 `docs/` 下已有的 `.txt` 建库(命令行):
-
-```powershell
-.\.venv\Scripts\python.exe build_db.py
-```
-
-打包成 Windows 桌面可执行文件:
-
-```powershell
-.\.venv\Scripts\python.exe build_desktop_exe.py
-```
-
-典型桌面流程:
-
-1. 启动应用,在「设置」里配置 API Key 与模型;需要时刷新 API 模型列表。
-2. 根据速度与质量需求,选择是否启用查询改写 / 多路检索规划和上下文扩展。
-3. 导入本地 `.txt` 到新建或已有知识库,在进度窗口查看建库、重建或增量导入状态;需要排查时查看详细日志。
-4. 在左侧勾选搜索范围(可选到具体卷),提问。
-5. 在右侧查看检索证据,固定有用的上下文用于追问。
-6. 需要跨机器迁移时,导出 / 导入建库包。
-
 ### Late chunking 试验
 
-安装本地编码所需的可选依赖：
+可选的本地编码依赖可单独安装。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[late-chunking]"
@@ -151,43 +89,30 @@ RAG_CHROMA_DB_DIR=chroma_db
 
 现有主库不会自动转换。原有 CLS / API 向量与 late chunking 的 mean pooling 向量不能混入同一集合，需要独立新库或明确重建。mean pooling 方案目前是实验接入，尚未证明检索效果优于原有方案，应使用同一组问题比较召回结果后再决定是否切换主库。
 
-## 开发
-
-跑测试:
+## 开发与测试
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest
-```
-
-静态检查:
-
-```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit tests/integration tests/eval_runners
 .\.venv\Scripts\python.exe -m ruff check .
-.\.venv\Scripts\python.exe -m compileall app.py app_services.py build_db.py build_desktop_exe.py core desktop_app knowledge_base llm preprocessing qa retrieval run_desktop.py
-```
-
-界面冒烟自检(不弹窗,仅验证可加载):
-
-```powershell
+.\.venv\Scripts\python.exe -m pyright --pythonpath .\.venv\Scripts\python.exe
 .\.venv\Scripts\python.exe run_desktop.py --smoke-test
 ```
 
-CI(GitHub Actions)会在干净环境里跑 ruff / compileall / pytest。
+Python 测试默认用隔离目录，真实语料测试需已有相应文本并显式传入 `--real-corpus`。
+
+| 目录 | 职责 |
+| --- | --- |
+| `desktop_app/` | PySide6 桌面界面 |
+| `knowledge_base/`、`storage/` | 导入、恢复、知识包、向量与文件存取 |
+| `preprocessing/` | 章节切分、分块、实体关系和合成角色索引 |
+| `retrieval/` | 查询规划、混合检索、重排、阅读范围和邻文扩展 |
+| `qa/`、`llm/` | 问答流程、证据组装、模型客户端、引文及结论校验 |
+| `core/`、`providers/` | 配置、日志和服务适配 |
+| `tests/`、`eval/runners/` | 回归测试和评测脚本 |
 
 ## 数据与版权
 
-本仓库**刻意不包含**小说原文、受版权文本、生成的 Chroma 向量库、预处理产物、缓存、本地虚拟环境、IDE 状态以及 API Key。以下本地数据已在 `.gitignore` 中忽略:
-
-```
-.env  docs/  processed/  chroma_db/  cache/  .venv/  .claude/
-```
-
-请**只导入你拥有、已获授权或法律允许处理的文本**。应用导出的建库包可能包含原文与向量,除非你拥有相应权利,否则请按私有内容对待、不要公开分享。
-
-## 说明
-
-- 查询预处理与相邻上下文扩展均为可选质量增强项。关闭查询预处理可以减少一次模型调用;关闭上下文扩展可以减少提示词长度。叙事复杂、指代不清或需要多路核对的问题,通常更适合开启相应增强项。
-- 内部仍使用了部分 Chroma 私有集合 API:在锁定的依赖版本下可用,后续加固建议用仓储适配层收口。
+请只处理你有权使用的文本。个人书库、密钥、模型缓存和导出包都应妥善保管。提交代码前请检查暂存区，避免加入原文、向量库、包含私有内容的日志或本机配置。
 
 ## 许可证
 

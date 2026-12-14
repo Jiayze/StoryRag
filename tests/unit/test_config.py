@@ -61,3 +61,9 @@ def test_frozen_paths_use_local_app_data_or_portable_marker(tmp_path, monkeypatc
 
     (bin_dir / env_loader.PORTABLE_MARKER).touch()
     assert get_settings().paths.env_file == bin_dir / "data" / ".env"
+
+
+def test_wheel_paths_keep_books_and_settings_outside_site_packages(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(env_loader, "PROJECT_ROOT", tmp_path / "Lib" / "site-packages")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user-data"))
+    assert get_settings().paths.env_file == tmp_path / "user-data" / "StoryRAG" / ".env"

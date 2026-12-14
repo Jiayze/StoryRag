@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from core import get_logger
-from core.config import DEFAULT_TOP_K as DEFAULT_TOP_K, EMBEDDING_MODEL_DEFAULT
+from core.config import (
+    DEEPSEEK_PREPROCESS_ENABLED,
+    DEFAULT_RERANK_ENABLED,
+    DEFAULT_TOP_K as DEFAULT_TOP_K,
+    EMBEDDING_MODEL_DEFAULT,
+    query_enrichment_enabled,
+)
 from core.http_headers import EXTRA_HEADERS_SETTING
 from core.settings import get_settings, get_settings_store
 from env_loader import resolve_project_path
@@ -13,6 +20,7 @@ from knowledge_base.ingest_service import (
     copy_local_files_to_corpus as copy_local_files_to_corpus,
     ensure_build_runtime as ensure_build_runtime,
     preview_incremental_update as preview_incremental_update,
+    preview_rebuild as preview_rebuild,
     rebuild_knowledge_base_from_local_files as rebuild_knowledge_base_from_local_files,
     rebuild_selected_corpus as rebuild_selected_corpus,
     update_corpus_incrementally as update_corpus_incrementally,
@@ -44,7 +52,7 @@ from knowledge_base.workspace_service import (
 )
 from llm import list_compatible_models, normalize_deepseek_model
 from preprocessing.storage import CORPORA_DIRNAME as CORPORA_DIRNAME
-from providers.chat import DEFAULT_DEEPSEEK_MODEL
+from providers.chat import DEFAULT_DEEPSEEK_MODEL, deepseek_api_base
 from qa.service import (
     ask_story_question as ask_story_question,
     normalize_top_k as normalize_top_k,
@@ -52,6 +60,7 @@ from qa.service import (
     safe_load_vector_db as safe_load_vector_db,
 )
 from retrieval import COLLECTION_METADATA as COLLECTION_METADATA, embedding_model as embedding_model
+from retrieval.config import embedding_api_base, embedding_mode, rerank_api_base
 
 logger = get_logger(__name__)
 
@@ -93,6 +102,34 @@ RUNTIME_SETTINGS_DEFAULTS = {
 def load_runtime_settings() -> dict[str, str]:
     snapshot = get_settings()
     return {key: snapshot.get(key, default) for key, default in RUNTIME_SETTINGS_DEFAULTS.items()}
+
+
+def _endpoint_host(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            return "未识别地址"
+        return parsed.hostname + (f":{parsed.port}" if parsed.port else "")
+    except ValueError:
+        return "未识别地址"
+
+
+def data_flow_notice(*, building: bool = False) -> list[str]:
+    """Show destinations without exposing credentials, query parameters or request headers."""
+    chat = _endpoint_host(deepseek_api_base())
+    embeddings = _endpoint_host(embedding_api_base())
+    local = embedding_mode() == "late_chunking"
+    if building:
+        return [
+            (f"文档预处理向 {chat} 发送章节及片段" if DEEPSEEK_PREPROCESS_ENABLED else "文档预处理使用本地规则"),
+            ("向量编码在本机进行" if local else f"向量编码向 {embeddings} 发送正文分块"),
+        ]
+    notices = ["查询向量在本机计算" if local else f"向量检索向 {embeddings} 发送检索词"]
+    if query_enrichment_enabled():
+        notices.append(f"问题分析向 {chat} 发送问题及相关线索")
+    if DEFAULT_RERANK_ENABLED:
+        notices.append(f"重排向 {_endpoint_host(rerank_api_base())} 发送问题和候选原文")
+    return [*notices, f"回答向 {chat} 发送问题、历史、固定及检索片段"]
 
 
 def load_chat_model_options(
