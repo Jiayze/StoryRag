@@ -7,6 +7,13 @@ PORTABLE_MARKER = "portable.flag"
 
 
 def application_data_root() -> Path:
+    # Source and wheel installs can reopen an existing library together with its .env.
+    override = os.getenv("STORYRAG_DATA_DIR")
+    if override:
+        root = Path(override).expanduser()
+        if not root.is_absolute() or not root.is_dir():
+            raise ValueError("STORYRAG_DATA_DIR 必须是已存在的数据目录的绝对路径。")
+        return root.resolve()
     if getattr(sys, "frozen", False):
         install_dir = Path(sys.executable).resolve().parent
         if (install_dir / PORTABLE_MARKER).is_file():

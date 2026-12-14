@@ -107,7 +107,7 @@ def get_validated_response(
                 invalid_response = isinstance(exc, (ValueError, ValidationError))
                 error = AnswerGenerationError(invalid_response=invalid_response)
                 if raise_on_error:
-                    # Desktop workers report tracebacks. Do not expose raw provider responses.
+                    # Workers may report tracebacks. Do not expose raw provider responses.
                     raise error from None
                 return ServiceResponse(
                     is_related=False,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import tempfile
 import time
 from collections.abc import Callable
 from functools import wraps
@@ -79,7 +80,10 @@ def get_all_txt_files(directory: Path = DOC_DIR) -> list[Path]:
 
 def get_corpus_txt_files(corpus_name: str, directory: Path = DOC_DIR) -> list[Path]:
     corpus_dir = ensure_corpus_dir(corpus_name, directory)
-    return sorted(path for path in corpus_dir.rglob("*.txt") if path.is_file())
+    paths = sorted(path for path in corpus_dir.rglob("*.txt") if path.is_file())
+    if any(p.is_symlink() or not p.resolve().is_relative_to(corpus_dir.resolve()) for p in paths):
+        raise ValueError("原文目录中存在链接，请核对后再重建。")
+    return paths
 
 
 def list_available_corpora() -> list[str]:
@@ -936,6 +940,56 @@ def recover_pending_imports(docs: Path, processed: Path, db_path: Path) -> int:
         return 1
 
 
+def _confirmed(action: str, names: list[str]) -> bool:
+    expected = "我确认" + action + "、".join(f"'{name}'" for name in names) + "且操作无法撤销"
+    try:
+        if input(f"请输入以下文字确认操作，或直接回车取消：\n{expected}\n") == expected:
+            return True
+    except EOFError:
+        pass
+    print("已取消。")
+    return False
+
+
+def _manage_volumes(name: str, args: argparse.Namespace) -> None:
+    from .volume_service import delete_file_volumes, reorder_file_volumes
+
+    assert_corpus_identity(name, DOC_DIR, PROCESSED_DIR)
+    result = load_corpus_result(name, PROCESSED_DIR)
+    volumes = _canonical_file_volumes(result) if result else []
+    if not volumes:
+        raise ValueError("未找到可管理的文件卷。")
+    by_id = {v["volume_id"]: v["relative_path"] for v in volumes}
+    if args.list_volumes:
+        for item in volumes:
+            print(item["volume_index"], item["volume_id"], item["relative_path"], sep="\t")
+    elif args.reorder:
+        reorder_file_volumes(name, args.reorder)
+        print("分卷顺序已更新。")
+    else:
+        ids = args.delete_volumes
+        if len(ids) != len(set(ids)) or not set(ids).issubset(by_id):
+            raise ValueError("卷 ID 不存在或重复，请先用 --list-volumes 核对。")
+        if _confirmed("删除原文和索引", [by_id[key] for key in ids]):
+            delete_file_volumes(name, ids)
+            print(f"已删除 {len(ids)} 卷。")
+
+
+def _import_zip(path: Path) -> None:
+    from .package_service import import_knowledge_package, inspect_knowledge_package
+
+    # Inspect and import the same bytes even if the source ZIP is replaced at the prompt.
+    with tempfile.TemporaryDirectory(prefix="storyrag-zip-") as tmp:
+        staged = shutil.copyfile(path, Path(tmp) / "book.zip")
+        info = inspect_knowledge_package(staged)
+        print("即将导入：" + "、".join(info["corpus_names"]))
+        conflicts = info["conflicts"]
+        if conflicts and not _confirmed("整书替换", conflicts):
+            return
+        imported = import_knowledge_package(staged, overwrite_corpora=bool(conflicts))
+        print(f"已导入 {imported['corpus_count']} 本书。")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="按书导入 TXT。未指定范围时仅列出文件。")
     scope = parser.add_mutually_exclusive_group()
@@ -943,8 +997,28 @@ def main(argv: list[str] | None = None) -> None:
     scope.add_argument("--all", action="store_true", help="显式选择所有目录，包括尚未入库的文件")
     scope.add_argument("--recover", action="store_true", help="恢复中断的 TXT 或知识包导入")
     parser.add_argument("--dry-run", action="store_true", help="只列出输入，不加载模型和向量库")
-    parser.add_argument("--rebuild", action="store_true", help="重新计算所选库中的全部文件，默认只更新变更文件")
+    scope.add_argument("--import-zip", type=Path, metavar="ZIP", help="导入可信的本地知识包")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--rebuild", action="store_true", help="重新计算所选库中的全部文件，默认只更新变更文件")
+    action.add_argument("--list-volumes", action="store_true", help="按顺序列出卷 ID 和文件名")
+    action.add_argument("--reorder", nargs="+", metavar="ID", help="按新顺序给出该书所有卷 ID")
+    action.add_argument("--delete-volumes", nargs="+", metavar="ID", help="删除指定卷的 TXT 和索引，需确认")
+    parser.add_argument("--confirm-removals", action="store_true", help="单书重建时交互确认移除缺卷索引")
     args = parser.parse_args(argv)
+    if args.confirm_removals and not (args.corpus and args.rebuild and not args.dry_run):
+        parser.error("--confirm-removals 仅可用于 --corpus 书名 --rebuild")
+    if args.list_volumes or args.reorder or args.delete_volumes:
+        if not args.corpus or args.dry_run:
+            parser.error("分卷操作请指定 --corpus 书名，不能同时指定 --dry-run")
+        with application_lock(PROCESSED_DIR, CHROMA_DB_DIR):
+            _manage_volumes(args.corpus, args)
+        return
+    if args.import_zip:
+        if args.dry_run or args.rebuild:
+            parser.error("--import-zip 请单独使用")
+        with application_lock(PROCESSED_DIR, CHROMA_DB_DIR):
+            _import_zip(args.import_zip)
+        return
     if args.recover:
         if args.dry_run or args.rebuild:
             parser.error("--recover 请单独使用")
@@ -968,6 +1042,14 @@ def main(argv: list[str] | None = None) -> None:
         print(f"预览 {len(grouped)} 个知识库。使用 --corpus 名称 或 --all 执行导入。")
         return
     with application_lock(PROCESSED_DIR, CHROMA_DB_DIR):
+        if args.confirm_removals:
+            from .ingest_service import preview_rebuild, rebuild_selected_corpus
+
+            removed = preview_rebuild(args.corpus)
+            if not removed or _confirmed("移除缺卷索引", removed):
+                rebuild_selected_corpus(args.corpus, confirmed_removals=removed)
+                print(f"{args.corpus} 已重建。")
+            return
         for name, paths in grouped.items():
             build = build_corpus_vector_db if args.rebuild else update_corpus_vector_db_incremental
             db, documents, *_ = build(name, file_paths=paths)

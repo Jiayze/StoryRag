@@ -1,4 +1,4 @@
-"""Desktop application service entry points."""
+"""Application service entry points."""
 
 from __future__ import annotations
 
@@ -94,7 +94,6 @@ RUNTIME_SETTINGS_DEFAULTS = {
     "RAG_PREPROCESS_ALLOW_FALLBACK": "false",
     "RAG_QUERY_PREPROCESS_USE_DEEPSEEK": "true",
     "RAG_EXPAND_NEIGHBORS": "true",
-    "STORYRAG_SHOW_DEBUG_PANEL": "0",
     EXTRA_HEADERS_SETTING: "",
 }
 

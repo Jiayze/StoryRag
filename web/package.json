@@ -1,0 +1,26 @@
+{
+  "name": "storyrag-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "format:check": "prettier --check src tests/reader.spec.ts vite.config.ts playwright.config.ts index.html tsconfig.json package.json",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "lucide-react": "1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "prettier": "3.10.2",
+    "typescript": "~5.9.3",
+    "vite": "8.4.2"
+  }
+}

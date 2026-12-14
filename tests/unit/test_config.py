@@ -67,3 +67,15 @@ def test_wheel_paths_keep_books_and_settings_outside_site_packages(tmp_path, mon
     monkeypatch.setattr(env_loader, "PROJECT_ROOT", tmp_path / "Lib" / "site-packages")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user-data"))
     assert get_settings().paths.env_file == tmp_path / "user-data" / "StoryRAG" / ".env"
+
+
+def test_data_directory_override_opens_existing_settings_and_library(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "portable" / "data"
+    root.mkdir(parents=True)
+    (root / ".env").write_text("RAG_DOC_DIR=existing-books\n", encoding="utf-8")
+    monkeypatch.setenv("STORYRAG_DATA_DIR", str(root))
+    assert get_settings().paths.docs == root / "existing-books"
+    assert env_loader.resolve_project_path(None, "processed") == root / "processed"
+    monkeypatch.setenv("STORYRAG_DATA_DIR", str(root / "missing"))
+    with pytest.raises(ValueError, match="STORYRAG_DATA_DIR"):
+        get_settings()

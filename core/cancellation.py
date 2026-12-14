@@ -4,7 +4,7 @@ from threading import Event
 
 
 class OperationCancelled(RuntimeError):
-    """Raised when a long-running desktop operation is cancelled by the user."""
+    """Raised when a long-running operation is cancelled by the user."""
 
 
 def raise_if_cancelled(cancel_event: Event | None) -> None:

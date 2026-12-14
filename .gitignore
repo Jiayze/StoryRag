@@ -10,6 +10,10 @@ __pycache__/
 *.pyo
 *.log
 /.local/
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
+/web_api/static/
 /temp_query.ps1
 # 数据与运行产物(均不上传:含版权原文、缓存、向量库)
 docs/
@@ -20,7 +24,6 @@ dist/
 build/
 *.egg-info/
 *.spec
-desktop_app/__pycache__/
 
 # 本地试验库、处理产物和评测输入输出；仅版本化代码、说明和汇总报告。
 chroma_db_*/
