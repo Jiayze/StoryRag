@@ -8,6 +8,7 @@ from core.config import DEFAULT_TOP_K
 from core.settings import get_settings
 from llm import create_deepseek_client, normalize_deepseek_model
 from retrieval import close_vector_db, load_vector_db
+from retrieval.reading import reading_limit, scope_tag
 from storage.vector_repo import ChromaRepository
 
 from .context import build_followup_context_options
@@ -28,6 +29,7 @@ def answer_with_evidence(
     model: str | None = None,
     top_k: int | None = None,
     cancel_event: Event | None = None,
+    progress_callback=None,
 ):
     raise_if_cancelled(cancel_event)
     logger.info(f"QA started for question: {question[:120]}")
@@ -42,12 +44,15 @@ def answer_with_evidence(
         model=model,
         top_k=top_k,
         cancel_event=cancel_event,
+        progress_callback=progress_callback,
     )
     logger.info("QA finished.")
     return result
 
 
 def build_followup_payload_options(retrieval_result) -> list[dict[str, Any]]:
+    if getattr(retrieval_result, "prompt_chunks", None) is not None:
+        return build_followup_context_options(retrieval_result.prompt_chunks, merge=False)
     return build_followup_context_options(retrieval_result.chunks)
 
 
@@ -91,9 +96,12 @@ def ask_story_question(
     client=None,
     vector_db=None,
     cancel_event: Event | None = None,
+    progress_callback=None,
 ) -> dict[str, Any]:
     raise_if_cancelled(cancel_event)
     active_model = normalize_deepseek_model(model) if model else None
+    if progress_callback:
+        progress_callback(5, "正在打开书库")
     active_client = client or require_app_client()
     active_vector_db = vector_db
     opened_here = False
@@ -115,14 +123,19 @@ def ask_story_question(
             model=active_model,
             top_k=normalize_top_k(top_k if top_k is not None else get_settings().get("RAG_TOP_K", str(DEFAULT_TOP_K))),
             cancel_event=cancel_event,
+            progress_callback=progress_callback,
         )
     finally:
         # 自己开的客户端自己关:不关就等于每次提问都把向量库锁死在进程里。
         if opened_here:
             close_vector_db(active_vector_db)
     raise_if_cancelled(cancel_event)
+    options = build_followup_payload_options(retrieval_result)
+    if search_scope and reading_limit(search_scope):
+        for option in options:
+            option["scope"] = scope_tag(search_scope)
     return {
         "retrieval_result": retrieval_result,
         "validated_response": validated_res,
-        "followup_context_options": build_followup_payload_options(retrieval_result),
+        "followup_context_options": options,
     }

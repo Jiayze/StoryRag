@@ -11,7 +11,7 @@ def ranked_evidence_text(item: RankedChunk) -> str:
     return str(item.document.metadata.get("expanded_context_text") or item.document.page_content).strip()
 
 
-def format_context(chunks: list[RankedChunk]) -> str:
+def format_context(chunks: list[RankedChunk], *, evidence_start: int | None = None) -> str:
     parts = []
     for idx, item in enumerate(chunks, start=1):
         doc = item.document
@@ -34,6 +34,8 @@ def format_context(chunks: list[RankedChunk]) -> str:
             f"persons={persons} | events={events} | relations={relation_types}{expansion_flag}]"
         )
         block_lines = [header, f"[Context Role] {context_role}"]
+        if evidence_start is not None:
+            block_lines.insert(0, f"[Evidence ID E{evidence_start + idx - 1}]")
         if expansion_reason:
             block_lines.append(f"[Expansion Reason] {expansion_reason}")
         block_lines.append(ranked_evidence_text(item))
